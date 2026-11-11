@@ -51,3 +51,19 @@ _Avoid_: Shadow tunnel, TLS faker
 **Emergency Egress**:
 A CDN-fronted fallback transport (XHTTP / SplitHTTP / WebSocket) proxying traffic through public CDN edge nodes (e.g. Cloudflare) to survive direct IP address blacklisting by censors.
 _Avoid_: CDN VPN, Cloudflare bypass, unblocker
+
+**AdGuard Home**:
+A self-hosted network-wide filtering DNS server deployed inside a container on the node, providing ad blocking, tracker protection, and local caching.
+_Avoid_: Pi-hole, external DNS, local hosts file
+
+**DoH (DNS-over-HTTPS)**:
+A secure protocol encrypting DNS queries inside standard HTTPS requests (RFC 8484) served via Caddy and Reality fallback on port 443.
+_Avoid_: Secure DNS, HTTP DNS
+
+**Split-Upstream**:
+Selective routing of DNS queries based on domain patterns where Russian domestic domains (.ru, .рф) query domestic resolvers (Yandex DNS) while all other traffic queries encrypted foreign upstreams.
+_Avoid_: Conditional forwarder, DNS bypass, dual DNS
+
+**ECS Control**:
+Explicit suppression of EDNS0 Client Subnet data in upstream DNS requests to prevent foreign AI providers from detecting user geographic origin.
+_Avoid_: Subnet stripping, IP masking

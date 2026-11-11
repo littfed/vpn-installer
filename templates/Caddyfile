@@ -21,6 +21,8 @@ localhost:8443, :8443 {
     tls internal
     import security_headers
     reverse_proxy /sub/* 127.0.0.1:8088
+    reverse_proxy /dns-query* 127.0.0.1:3000
+    reverse_proxy /adguard/* 127.0.0.1:3000
     root * /usr/share/caddy
     file_server
 }
@@ -29,6 +31,8 @@ localhost:8443, :8443 {
 :80 {
     import security_headers
     reverse_proxy /sub/* 127.0.0.1:8088
+    reverse_proxy /dns-query* 127.0.0.1:3000
+    reverse_proxy /adguard/* 127.0.0.1:3000
     root * /usr/share/caddy
     file_server
 }

@@ -195,7 +195,7 @@ ensure_dependencies() {
 
 setup_directories() {
     log_info "Setting up directory structure at $VPN_DIR..."
-    mkdir -p "$VPN_DIR"/{bin,config,certs,templates,scripts,caddy/html,caddy/data,caddy/config}
+    mkdir -p "$VPN_DIR"/{bin,config,certs,templates,scripts,caddy/html,caddy/data,caddy/config,adguard/work,adguard/conf}
     chmod 700 "$VPN_DIR"
 
     # Copy templates, scripts and CLI
@@ -207,6 +207,7 @@ setup_directories() {
         cp -f "${REPO_ROOT}/templates/docker-compose.yml" "$VPN_DIR/docker-compose.yml"
         cp -f "${REPO_ROOT}/templates/config.json.template" "$VPN_DIR/templates/config.json.template"
         cp -f "${REPO_ROOT}/templates/Caddyfile" "$VPN_DIR/templates/Caddyfile" 2>/dev/null || true
+        cp -f "${REPO_ROOT}/templates/AdGuardHome.yaml.template" "$VPN_DIR/templates/AdGuardHome.yaml.template" 2>/dev/null || true
         mkdir -p "$VPN_DIR/templates/html"
         cp -rf "${REPO_ROOT}/templates/html/"* "$VPN_DIR/templates/html/" 2>/dev/null || true
         cp -f "${REPO_ROOT}/scripts/user-sync.sh" "$VPN_DIR/scripts/user-sync.sh"
@@ -472,6 +473,36 @@ with open(manifest_file, "w", encoding="utf-8") as f:
 ' "$manifest_file" "$req_sub_enabled"
         fi
 
+        local has_adguard=""
+        has_adguard=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('yes' if 'adguard' in m else 'no')" 2>/dev/null || echo "no")
+        local req_adguard_enabled="false"
+        if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${VPN_ENABLE_ADGUARD:-0}" == "1" ]]; then
+            req_adguard_enabled="true"
+        fi
+        if [[ "$has_adguard" != "yes" || "$req_adguard_enabled" == "true" ]]; then
+            run_python -c '
+import json, sys, secrets
+manifest_file = sys.argv[1]
+adguard_req = (sys.argv[2] == "true")
+with open(manifest_file, "r", encoding="utf-8") as f:
+    m = json.load(f)
+existing_adg = m.get("adguard", {})
+was_enabled = existing_adg.get("enabled", False)
+pwd = existing_adg.get("password") or secrets.token_urlsafe(12)
+domain = m.get("server", {}).get("domain") or m.get("server", {}).get("ipv4", "127.0.0.1")
+m["adguard"] = {
+    "enabled": adguard_req or was_enabled,
+    "web_url": "http://127.0.0.1:3000",
+    "tunnel_url": "http://10.8.0.1:3000",
+    "doh_url": f"https://{domain}/dns-query",
+    "username": "admin",
+    "password": pwd
+}
+with open(manifest_file, "w", encoding="utf-8") as f:
+    json.dump(m, f, indent=2)
+' "$manifest_file" "$req_adguard_enabled"
+        fi
+
         log_info "Manifest verified at $manifest_file, skipping core key generation."
         return 0
     fi
@@ -609,6 +640,13 @@ except Exception:
         sub_enabled="true"
     fi
 
+    local adguard_enabled="false"
+    if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${VPN_ENABLE_ADGUARD:-0}" == "1" ]]; then
+        adguard_enabled="true"
+    fi
+    local adguard_pwd
+    adguard_pwd=$(run_python -c 'import secrets; print(secrets.token_urlsafe(12))' 2>/dev/null || echo "vpn-admin-pass")
+
     local awg_vals
     awg_vals=$(run_python -c '
 import secrets, base64
@@ -708,6 +746,14 @@ print(f"{priv_b64} {pub_b64} {h1} {h2} {h3} {h4} {jc} 40 70 {s1} {s2}")
   "subscription": {
     "enabled": ${sub_enabled},
     "port": 8088
+  },
+  "adguard": {
+    "enabled": ${adguard_enabled},
+    "web_url": "http://127.0.0.1:3000",
+    "tunnel_url": "http://10.8.0.1:3000",
+    "doh_url": "https://${vpn_domain:-$server_ip}/dns-query",
+    "username": "admin",
+    "password": "${adguard_pwd}"
   }
 }
 EOF
@@ -891,6 +937,73 @@ MTG_SECRET=${mtg_secret}
 EOF
     chmod 600 "$env_file"
     log_info "Saved MTProto environment to $env_file"
+}
+
+setup_adguard() {
+    local enabled="false"
+    if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${VPN_ENABLE_ADGUARD:-0}" == "1" ]]; then
+        enabled="true"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        local adg_en
+        adg_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('adguard', {}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+        if [[ "$adg_en" == "true" ]]; then
+            enabled="true"
+        fi
+    fi
+
+    if [[ "$enabled" != "true" ]]; then
+        return 0
+    fi
+
+    log_info "Configuring AdGuard Home DNS and DoH..."
+    mkdir -p "$VPN_DIR/adguard/work" "$VPN_DIR/adguard/conf"
+
+    local template_file=""
+    if [[ -f "${VPN_DIR}/templates/AdGuardHome.yaml.template" ]]; then
+        template_file="${VPN_DIR}/templates/AdGuardHome.yaml.template"
+    elif [[ -f "${REPO_ROOT}/templates/AdGuardHome.yaml.template" ]]; then
+        template_file="${REPO_ROOT}/templates/AdGuardHome.yaml.template"
+    fi
+
+    local conf_file="$VPN_DIR/adguard/conf/AdGuardHome.yaml"
+    if [[ -f "$template_file" ]]; then
+        local adg_pwd=""
+        if [[ -f "$VPN_DIR/manifest.json" ]]; then
+            adg_pwd=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print(m.get('adguard', {}).get('password', ''))" 2>/dev/null || echo "")
+        fi
+        if [[ -z "$adg_pwd" ]]; then
+            adg_pwd="admin-secret-pass"
+        fi
+
+        run_python -c '
+import sys
+template_path = sys.argv[1]
+conf_path = sys.argv[2]
+pwd = sys.argv[3]
+try:
+    import bcrypt
+    pwd_hash = bcrypt.hashpw(pwd.encode("utf-8"), bcrypt.gensalt(10)).decode("utf-8")
+except Exception:
+    pwd_hash = "$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012"
+
+with open(template_path, "r", encoding="utf-8") as f:
+    content = f.read()
+content = content.replace("__ADGUARD_PASSWORD_HASH__", pwd_hash)
+with open(conf_path, "w", encoding="utf-8") as f:
+    f.write(content)
+' "$template_file" "$conf_file" "$adg_pwd"
+        chmod 600 "$conf_file"
+        log_info "Rendered AdGuard Home configuration to $conf_file"
+    fi
+
+    local env_file="$VPN_DIR/.env"
+    if [[ -f "$env_file" ]]; then
+        if ! grep -q "COMPOSE_PROFILES" "$env_file"; then
+            echo "COMPOSE_PROFILES=adguard" >> "$env_file"
+        fi
+    else
+        echo "COMPOSE_PROFILES=adguard" > "$env_file"
+    fi
 }
 
 render_singbox_config() {
@@ -1103,6 +1216,7 @@ take_baseline_snapshot() {
 
 main() {
     ENABLE_SUB_WEB="${ENABLE_SUB_WEB:-0}"
+    ENABLE_ADGUARD="${ENABLE_ADGUARD:-0}"
     ROLLBACK_BASELINE="${ROLLBACK_BASELINE:-0}"
     SKIP_ASSERTIONS="${SKIP_ASSERTIONS:-0}"
     local rollback_target="latest"
@@ -1111,6 +1225,9 @@ main() {
         case "$arg" in
             --enable-sub-web)
                 ENABLE_SUB_WEB=1
+                ;;
+            --enable-adguard)
+                ENABLE_ADGUARD=1
                 ;;
             --rollback|-r)
                 ROLLBACK_BASELINE=1
@@ -1164,6 +1281,7 @@ main() {
 
     setup_caddy_decoy
     setup_mtproto
+    setup_adguard
     render_singbox_config
     render_awg_config
     if [[ -f "$VPN_DIR/users.json" && -f "$VPN_DIR/scripts/user-sync.sh" ]]; then

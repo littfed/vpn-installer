@@ -359,6 +359,26 @@ def build_singbox_json(manifest, user, vpn_dir=None):
     outbounds.append({"type": "direct", "tag": "direct"})
     outbounds.append({"type": "block", "tag": "block"})
 
+    adguard_meta = manifest.get("adguard", {})
+    adguard_enabled = adguard_meta.get("enabled", False)
+    server_domain = manifest.get("server", {}).get("domain") or manifest.get("server", {}).get("ipv4", "127.0.0.1")
+    if adguard_enabled:
+        remote_dns_server = {
+            "tag": "dns-remote",
+            "type": "https",
+            "server": server_domain,
+            "path": "/dns-query",
+            "detour": dns_detour
+        }
+    else:
+        remote_dns_server = {
+            "tag": "dns-remote",
+            "type": "https",
+            "server": "1.1.1.1",
+            "path": "/dns-query",
+            "detour": dns_detour
+        }
+
     config = {
         "log": {
             "level": "info",
@@ -366,13 +386,7 @@ def build_singbox_json(manifest, user, vpn_dir=None):
         },
         "dns": {
             "servers": [
-                {
-                    "tag": "dns-remote",
-                    "type": "https",
-                    "server": "1.1.1.1",
-                    "path": "/dns-query",
-                    "detour": dns_detour
-                },
+                remote_dns_server,
                 {
                     "tag": "dns-direct",
                     "type": "udp",
@@ -558,11 +572,14 @@ def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device
     h3 = awg_proto.get("h3", 345678)
     h4 = awg_proto.get("h4", 456789)
 
+    adg_en = manifest.get("adguard", {}).get("enabled", False)
+    dns_servers = "10.8.0.1, 77.88.8.8" if adg_en else "1.1.1.1, 77.88.8.8"
+
     lines = [
         "[Interface]",
         f"PrivateKey = {client_priv}",
         f"Address = {client_ip}",
-        "DNS = 1.1.1.1, 77.88.8.8",
+        f"DNS = {dns_servers}",
         f"Jc = {jc}",
         f"Jmin = {jmin}",
         f"Jmax = {jmax}",
@@ -670,11 +687,14 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
             "container": "amnezia-awg"
         })
 
+    adg_en = manifest.get("adguard", {}).get("enabled", False)
+    dns1_val = "10.8.0.1" if adg_en else "1.1.1.1"
+
     cfg = {
         "containers": containers,
         "defaultContainer": "amnezia-awg",
         "description": f"VPN - {user.get('name', 'user')} ({dev_name})",
-        "dns1": "1.1.1.1",
+        "dns1": dns1_val,
         "dns2": "77.88.8.8",
         "hostName": primary_host
     }

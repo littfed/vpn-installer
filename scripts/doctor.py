@@ -57,6 +57,7 @@ def check_doctor(vpn_dir=None):
         add_result("System", "IPv4 Forwarding", "FAIL", f"net.ipv4.ip_forward is {ip_fwd_val}", "Run: sysctl -w net.ipv4.ip_forward=1")
 
     # 2. CONFIGURATION & CERTS
+    mdata = {}
     manifest_file = vpath / "manifest.json"
     if manifest_file.exists():
         try:
@@ -132,6 +133,19 @@ def check_doctor(vpn_dir=None):
                 add_result("Sockets", f"Port {port}/{proto.upper()} ({desc})", "OK", "Listening")
             else:
                 add_result("Sockets", f"Port {port}/{proto.upper()} ({desc})", "WARN", "Socket not found in ss -tulpn", f"Check container logs for {desc}")
+
+    # 4.5 ADGUARD HOME
+    if mdata.get("adguard", {}).get("enabled"):
+        doh_url = mdata.get("adguard", {}).get("doh_url", "")
+        add_result("DNS", "AdGuard Home Service", "OK", f"AdGuard Home active with DoH: {doh_url}")
+        if "adguardhome" in running_containers:
+            stat = running_containers["adguardhome"]
+            if "Up" in stat:
+                add_result("Containers", "Container adguardhome", "OK", stat)
+            else:
+                add_result("Containers", "Container adguardhome", "FAIL", stat, "Run: docker compose restart adguardhome")
+        else:
+            add_result("Containers", "Container adguardhome", "WARN", "Container not detected in docker ps", f"Run: cd {vpn_dir} && docker compose --profile adguard up -d")
 
     # 5. AMNEZIAWG INTERFACE
     code, ip_out, _ = run_cmd("ip addr show awg0")

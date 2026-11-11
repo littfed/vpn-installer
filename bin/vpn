@@ -49,6 +49,7 @@ Available Commands:
   baseline [action]        Manage OS baseline snapshots (snapshot, rollback, list, show)
   rollback-baseline [name] Rollback system network & firewall to clean baseline snapshot
   doctor [--json]          Run deep node health diagnostics and validation audit
+  adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
   probe [args]             Run Canary Probe synthetic audit from Russia against nodes
   node <action> [args]     Fleet node management (list, add, remove, test)
@@ -2184,6 +2185,61 @@ cmd_node() {
     esac
 }
 
+cmd_adguard() {
+    local action="${1:-show}"
+    shift || true
+
+    local manifest_file="$VPN_DIR/manifest.json"
+    if [[ ! -f "$manifest_file" ]]; then
+        echo "Error: manifest.json not found." >&2
+        return 1
+    fi
+
+    local adg_en
+    adg_en=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('adguard', {}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+
+    case "$action" in
+        show|info|url|"")
+            echo "=========================================================="
+            echo "             AdGuard Home & DoH Management                "
+            echo "=========================================================="
+            if [[ "$adg_en" != "true" ]]; then
+                echo "Status:      Disabled (run: install.sh --enable-adguard)"
+                echo "=========================================================="
+                return 0
+            fi
+            local web_url tunnel_url doh_url user pwd
+            web_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('web_url', 'http://127.0.0.1:3000'))")
+            tunnel_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('tunnel_url', 'http://10.8.0.1:3000'))")
+            doh_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('doh_url', ''))")
+            user=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('username', 'admin'))")
+            pwd=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('password', ''))")
+
+            echo "Status:          Enabled"
+            echo "Web UI (local):  $web_url"
+            echo "Web UI (tunnel): $tunnel_url"
+            echo "DoH URL:         $doh_url"
+            echo "Username:        $user"
+            echo "Password:        $pwd"
+            echo "=========================================================="
+            ;;
+        restart)
+            echo "[+] Restarting AdGuard Home container..."
+            cd "$VPN_DIR" && docker compose restart adguardhome 2>/dev/null || true
+            echo "[✓] AdGuard Home container restarted."
+            ;;
+        status)
+            if command -v docker >/dev/null 2>&1; then
+                docker ps --filter "name=adguardhome" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+            fi
+            ;;
+        *)
+            echo "Usage: vpn adguard [show|status|restart]" >&2
+            return 1
+            ;;
+    esac
+}
+
 main() {
     if [[ $# -eq 0 ]]; then
         show_help
@@ -2220,6 +2276,9 @@ main() {
             ;;
         doctor)
             cmd_doctor "$@"
+            ;;
+        adguard)
+            cmd_adguard "$@"
             ;;
         test-leak)
             cmd_test_leak "$@"

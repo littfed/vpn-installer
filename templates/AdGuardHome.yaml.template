@@ -1,0 +1,73 @@
+# AdGuard Home Configuration Template for vpn-installer
+bind_host: 127.0.0.1
+bind_port: 3000
+beta_bind_port: 0
+
+users:
+  - name: admin
+    password: __ADGUARD_PASSWORD_HASH__
+
+dns:
+  bind_hosts:
+    - 127.0.0.1
+    - 10.8.0.1
+    - 10.16.0.1
+  port: 53
+
+  ratelimit: 300
+  refuse_any: true
+
+  upstream_dns:
+    - "[/ru/]77.88.8.8"
+    - "[/su/]77.88.8.8"
+    - "[/xn--p1ai/]77.88.8.8"
+    - "[/gosuslugi.ru/]77.88.8.8"
+    - "[/sberbank.ru/]77.88.8.8"
+    - "tls://dns9.quad9.net"
+    - "https://1.1.1.1/dns-query"
+
+  fallback_dns:
+    - "77.88.8.8"
+    - "1.1.1.1"
+
+  bootstrap_dns:
+    - 77.88.8.8
+    - 1.1.1.1
+
+  all_servers: false
+  fastest_addr: true
+  fastest_timeout: 1s
+
+  cache_size: 4194304
+  cache_ttl_min: 300
+  cache_ttl_max: 86400
+  cache_optimistic: true
+
+  edns_client_subnet:
+    custom_ip: ""
+    enabled: false
+    use_custom: false
+
+  dnssec: true
+  bogus_nxdomain: []
+
+filtering:
+  blocking_mode: null_ip
+  blocked_response_ttl: 10
+  protection_enabled: true
+  safe_search:
+    enabled: false
+
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: "AdGuard DNS filter"
+    id: 1
+  - enabled: true
+    url: https://raw.githubusercontent.com/easylist/easylist/master/easylist/easylist_general_block.txt
+    name: "EasyList"
+    id: 2
+  - enabled: true
+    url: https://raw.githubusercontent.com/DShield-ISC/antivirus/master/malware-domains.txt
+    name: "Malware Filter"
+    id: 3
