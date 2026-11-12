@@ -2214,14 +2214,86 @@ cmd_adguard() {
             doh_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('doh_url', ''))")
             user=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('username', 'admin'))")
             pwd=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('password', ''))")
+            local is_filt
+            is_filt=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('adguard', {}).get('filtering', True) else 'false')" 2>/dev/null || echo "true")
+            local filt_str="Enabled (ad & malware blocking)"
+            if [[ "$is_filt" == "false" ]]; then
+                filt_str="Disabled (pure DoH / DNS mode)"
+            fi
 
             echo "Status:          Enabled"
+            echo "Filtering:       $filt_str"
             echo "Web UI (local):  $web_url"
             echo "Web UI (tunnel): $tunnel_url"
             echo "DoH URL:         $doh_url"
             echo "Username:        $user"
             echo "Password:        $pwd"
             echo "=========================================================="
+            ;;
+        filtering)
+            local filt_cmd="${1:-status}"
+            local adg_conf="$VPN_DIR/adguard/conf/AdGuardHome.yaml"
+            case "$filt_cmd" in
+                off|disable)
+                    echo "[+] Disabling AdGuard Home filtering (pure DoH/DNS mode)..."
+                    if [[ -f "$adg_conf" ]]; then
+                        run_python -c "
+with open('$adg_conf', 'r', encoding='utf-8') as f:
+    c = f.read()
+c = c.replace('protection_enabled: true', 'protection_enabled: false')
+with open('$adg_conf', 'w', encoding='utf-8') as f:
+    f.write(c)
+"
+                    fi
+                    run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('adguard', {})['filtering'] = False
+m.setdefault('dns', {})['filtering'] = False
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+                    cd "$VPN_DIR" && docker compose restart adguardhome 2>/dev/null || true
+                    echo "[✓] AdGuard Home filtering disabled. Running in pure DoH / DNS mode."
+                    ;;
+                on|enable)
+                    echo "[+] Enabling AdGuard Home filtering (blocking ads & malware)..."
+                    if [[ -f "$adg_conf" ]]; then
+                        run_python -c "
+with open('$adg_conf', 'r', encoding='utf-8') as f:
+    c = f.read()
+c = c.replace('protection_enabled: false', 'protection_enabled: true')
+with open('$adg_conf', 'w', encoding='utf-8') as f:
+    f.write(c)
+"
+                    fi
+                    run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('adguard', {})['filtering'] = True
+m.setdefault('dns', {})['filtering'] = True
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+                    cd "$VPN_DIR" && docker compose restart adguardhome 2>/dev/null || true
+                    echo "[✓] AdGuard Home filtering enabled (ad & tracker blocking active)."
+                    ;;
+                status|"")
+                    local cur_filt
+                    cur_filt=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('adguard', {}).get('filtering', True) else 'false')" 2>/dev/null || echo "true")
+                    if [[ "$cur_filt" == "true" ]]; then
+                        echo "AdGuard Home Filtering: Enabled (Blocking active)"
+                    else
+                        echo "AdGuard Home Filtering: Disabled (Pure DoH / DNS mode)"
+                    fi
+                    ;;
+                *)
+                    echo "Usage: vpn adguard filtering [on|off|status]" >&2
+                    return 1
+                    ;;
+            esac
             ;;
         restart)
             echo "[+] Restarting AdGuard Home container..."
@@ -2234,7 +2306,7 @@ cmd_adguard() {
             fi
             ;;
         *)
-            echo "Usage: vpn adguard [show|status|restart]" >&2
+            echo "Usage: vpn adguard [show|filtering <on|off>|status|restart]" >&2
             return 1
             ;;
     esac

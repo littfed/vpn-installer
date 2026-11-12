@@ -243,3 +243,126 @@ def test_doctor_adguard_checks(tmp_path):
     data = json.loads(res.stdout)
     checks = {c["name"]: c for c in data["checks"]}
     assert "AdGuard Home Service" in checks
+
+
+def test_adguard_filtering_toggle_cli(tmp_path):
+    vpn_dir = tmp_path / "vpn_filt_cli"
+    conf_dir = vpn_dir / "adguard" / "conf"
+    conf_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest = {
+        "server": {"ipv4": "82.146.63.67", "domain": "vpn.example.com"},
+        "dns": {"engine": "adguard", "filtering": True},
+        "adguard": {
+            "enabled": True,
+            "filtering": True,
+            "web_url": "http://127.0.0.1:3000",
+            "tunnel_url": "http://10.8.0.1:3000",
+            "doh_url": "https://vpn.example.com/dns-query",
+            "username": "admin",
+            "password": "pwd",
+        },
+    }
+    manifest_path = vpn_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    adg_conf = conf_dir / "AdGuardHome.yaml"
+    adg_conf.write_text("filtering:\n  protection_enabled: true\n", encoding="utf-8")
+
+    env = {"VPN_DIR": str(vpn_dir).replace("\\", "/")}
+
+    # 1. Disable filtering
+    res_off = run_bash_cmd(["bin/vpn", "adguard", "filtering", "off"], env=env)
+    assert res_off.returncode == 0
+    assert "disabled" in res_off.stdout.lower()
+
+    conf_text = adg_conf.read_text(encoding="utf-8")
+    assert "protection_enabled: false" in conf_text
+    m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert m_data["adguard"]["filtering"] is False
+    assert m_data["dns"]["filtering"] is False
+
+    # 2. Enable filtering
+    res_on = run_bash_cmd(["bin/vpn", "adguard", "filtering", "on"], env=env)
+    assert res_on.returncode == 0
+    assert "enabled" in res_on.stdout.lower()
+
+    conf_text = adg_conf.read_text(encoding="utf-8")
+    assert "protection_enabled: true" in conf_text
+    m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert m_data["adguard"]["filtering"] is True
+    assert m_data["dns"]["filtering"] is True
+
+
+def test_installer_with_no_filter_flag(tmp_path):
+    os_release = tmp_path / "os-release"
+    os_release.write_text("ID=ubuntu\nVERSION_ID=22.04\n")
+
+    vpn_dir = tmp_path / "vpn_no_filt"
+    bin_dir = tmp_path / "bin_no_filt"
+
+    env = {
+        "OS_RELEASE_FILE": str(os_release).replace("\\", "/"),
+        "VPN_DIR": str(vpn_dir).replace("\\", "/"),
+        "BIN_DIR": str(bin_dir).replace("\\", "/"),
+        "SERVER_IP": "82.146.63.67",
+        "VPN_DOMAIN": "vpn.example.com",
+    }
+
+    res = run_bash_cmd(["scripts/install.sh", "--enable-adguard", "--no-filter"], env=env)
+    assert res.returncode == 0, f"Output: {res.stdout}\n{res.stderr}"
+
+    manifest_path = vpn_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["adguard"]["filtering"] is False
+    assert manifest["dns"]["filtering"] is False
+
+    adg_conf = vpn_dir / "adguard" / "conf" / "AdGuardHome.yaml"
+    conf_text = adg_conf.read_text(encoding="utf-8")
+    assert "protection_enabled: false" in conf_text
+
+
+def test_singbox_native_dns_engine(tmp_path):
+    os_release = tmp_path / "os-release"
+    os_release.write_text("ID=ubuntu\nVERSION_ID=22.04\n")
+
+    vpn_dir = tmp_path / "vpn_sb_dns"
+    bin_dir = tmp_path / "bin_sb_dns"
+
+    env = {
+        "OS_RELEASE_FILE": str(os_release).replace("\\", "/"),
+        "VPN_DIR": str(vpn_dir).replace("\\", "/"),
+        "BIN_DIR": str(bin_dir).replace("\\", "/"),
+        "SERVER_IP": "82.146.63.67",
+        "VPN_DOMAIN": "vpn.example.com",
+    }
+
+    # Run default install without --enable-adguard
+    res = run_bash_cmd(["scripts/install.sh"], env=env)
+    assert res.returncode == 0, f"Output: {res.stdout}\n{res.stderr}"
+
+    manifest_path = vpn_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest.get("dns", {}).get("engine") == "singbox"
+    assert manifest.get("adguard", {}).get("enabled") is False
+
+    # Check sing-box config.json has dns-in
+    config_path = vpn_dir / "config.json"
+    assert config_path.exists()
+    cfg = json.loads(config_path.read_text(encoding="utf-8"))
+    dns_in = [i for i in cfg.get("inbounds", []) if i.get("type") == "dns"]
+    assert len(dns_in) > 0
+    assert dns_in[0]["listen_port"] == 53
+
+    # Check doctor output
+    doctor_script = REPO_ROOT / "scripts" / "doctor.py"
+    res_doc = subprocess.run(
+        [sys.executable, str(doctor_script), "--vpn-dir", str(vpn_dir), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert res_doc.returncode in (0, 1)
+    doc_data = json.loads(res_doc.stdout)
+    checks = {c["name"]: c for c in doc_data["checks"]}
+    assert "Sing-Box DNS Engine" in checks
+    assert checks["Sing-Box DNS Engine"]["status"] == "OK"

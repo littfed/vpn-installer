@@ -54,7 +54,7 @@ dns:
 filtering:
   blocking_mode: null_ip
   blocked_response_ttl: 10
-  protection_enabled: true
+  protection_enabled: __ADGUARD_PROTECTION_ENABLED__
   safe_search:
     enabled: false
 

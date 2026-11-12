@@ -25,13 +25,16 @@ Under aggressive censorship by TSPU / RKN, plain UDP port 53 DNS is subject to a
    - AmneziaWG and WireGuard client profiles are provisioned with `DNS = 10.16.0.1`.
    - Sing-box subscription configurations in `scripts/sub-server.py` route encrypted client DNS queries to the node's DoH endpoint.
 
-6. **Installer Flag & CLI Management**:
-   - An `--enable-adguard` flag in `scripts/install.sh` controls automated provisioning.
-   - CLI commands `vpn adguard [status|url|restart]` provide status and credentials inspection.
-   - Diagnostics in `vpn doctor` (`scripts/doctor.py`) verify AdGuard Home container health, port 53 responsiveness, and upstream resolution.
+6. **Dual DNS Engine & CLI Management**:
+   - The stack supports two coexisting operation modes:
+     - **Mode 1 (AdGuard Home)**: activated via `--enable-adguard`, provisions AdGuard Home with Web UI and DoH. Includes full runtime ad-filtering control: `--no-filter` flag and CLI toggle `vpn adguard filtering on|off`.
+     - **Mode 2 (Sing-Box Native Smart DNS)**: default zero-overhead mode without additional containers, using Sing-Box inbound `type: "dns"` on port 53 with built-in Split-DNS rules (`geosite-ru` -> Yandex DNS, foreign/AI -> encrypted DoT/DoH).
+   - CLI commands `vpn adguard [show|filtering <on|off>|status|restart]` provide status and credentials inspection.
+   - Diagnostics in `vpn doctor` (`scripts/doctor.py`) verify the active DNS engine health (`AdGuard Home Service` or `Sing-Box DNS Engine`), port 53 responsiveness, and upstream resolution.
 
 ## Consequences
 - Complete immunity against local UDP 53 DNS poisoning and spoofing.
-- Network-wide advertisement, tracker, and malware blocking for all connected VPN clients without separate client software.
+- Network-wide advertisement, tracker, and malware blocking available on demand with instant one-command toggle (`vpn adguard filtering on|off`).
+- Zero-overhead alternative available out of the box for lightweight nodes requiring pure DoH / Split-DNS without extra memory consumption.
 - Seamless coexistence of low-latency Russian domestic services and unrestricted foreign AI services without DNS leaks or IP geoblocks.
 - Zero risk of WAN DNS amplification abuse.

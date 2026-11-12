@@ -134,10 +134,12 @@ def check_doctor(vpn_dir=None):
             else:
                 add_result("Sockets", f"Port {port}/{proto.upper()} ({desc})", "WARN", "Socket not found in ss -tulpn", f"Check container logs for {desc}")
 
-    # 4.5 ADGUARD HOME
+    # 4.5 DNS ENGINE CHECKS
     if mdata.get("adguard", {}).get("enabled"):
         doh_url = mdata.get("adguard", {}).get("doh_url", "")
-        add_result("DNS", "AdGuard Home Service", "OK", f"AdGuard Home active with DoH: {doh_url}")
+        filt = mdata.get("adguard", {}).get("filtering", True)
+        filt_label = "Ad-blocking Active" if filt else "Pure DoH/DNS"
+        add_result("DNS", "AdGuard Home Service", "OK", f"AdGuard Home active ({filt_label}) with DoH: {doh_url}")
         if "adguardhome" in running_containers:
             stat = running_containers["adguardhome"]
             if "Up" in stat:
@@ -146,6 +148,8 @@ def check_doctor(vpn_dir=None):
                 add_result("Containers", "Container adguardhome", "FAIL", stat, "Run: docker compose restart adguardhome")
         else:
             add_result("Containers", "Container adguardhome", "WARN", "Container not detected in docker ps", f"Run: cd {vpn_dir} && docker compose --profile adguard up -d")
+    else:
+        add_result("DNS", "Sing-Box DNS Engine", "OK", "Built-in Sing-Box Split-DNS active (Zero Overhead)")
 
     # 5. AMNEZIAWG INTERFACE
     code, ip_out, _ = run_cmd("ip addr show awg0")

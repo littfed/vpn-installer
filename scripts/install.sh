@@ -479,19 +479,31 @@ with open(manifest_file, "w", encoding="utf-8") as f:
         if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${VPN_ENABLE_ADGUARD:-0}" == "1" ]]; then
             req_adguard_enabled="true"
         fi
+        local req_filtering="true"
+        if [[ "${ADGUARD_FILTERING:-1}" == "0" ]]; then
+            req_filtering="false"
+        fi
         if [[ "$has_adguard" != "yes" || "$req_adguard_enabled" == "true" ]]; then
             run_python -c '
 import json, sys, secrets
 manifest_file = sys.argv[1]
 adguard_req = (sys.argv[2] == "true")
+filtering_req = (sys.argv[3] == "true")
 with open(manifest_file, "r", encoding="utf-8") as f:
     m = json.load(f)
 existing_adg = m.get("adguard", {})
 was_enabled = existing_adg.get("enabled", False)
+is_en = adguard_req or was_enabled
 pwd = existing_adg.get("password") or secrets.token_urlsafe(12)
 domain = m.get("server", {}).get("domain") or m.get("server", {}).get("ipv4", "127.0.0.1")
+filt = filtering_req if adguard_req else existing_adg.get("filtering", True)
+m["dns"] = {
+    "engine": "adguard" if is_en else "singbox",
+    "filtering": filt
+}
 m["adguard"] = {
-    "enabled": adguard_req or was_enabled,
+    "enabled": is_en,
+    "filtering": filt,
     "web_url": "http://127.0.0.1:3000",
     "tunnel_url": "http://10.8.0.1:3000",
     "doh_url": f"https://{domain}/dns-query",
@@ -500,7 +512,7 @@ m["adguard"] = {
 }
 with open(manifest_file, "w", encoding="utf-8") as f:
     json.dump(m, f, indent=2)
-' "$manifest_file" "$req_adguard_enabled"
+' "$manifest_file" "$req_adguard_enabled" "$req_filtering"
         fi
 
         log_info "Manifest verified at $manifest_file, skipping core key generation."
@@ -644,6 +656,14 @@ except Exception:
     if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${VPN_ENABLE_ADGUARD:-0}" == "1" ]]; then
         adguard_enabled="true"
     fi
+    local adguard_filt="true"
+    if [[ "${ADGUARD_FILTERING:-1}" == "0" ]]; then
+        adguard_filt="false"
+    fi
+    local dns_engine="singbox"
+    if [[ "$adguard_enabled" == "true" ]]; then
+        dns_engine="adguard"
+    fi
     local adguard_pwd
     adguard_pwd=$(run_python -c 'import secrets; print(secrets.token_urlsafe(12))' 2>/dev/null || echo "vpn-admin-pass")
 
@@ -743,12 +763,17 @@ print(f"{priv_b64} {pub_b64} {h1} {h2} {h3} {h4} {jc} 40 70 {s1} {s2}")
       "h4": ${awg_h4}
     }
   },
+  "dns": {
+    "engine": "${dns_engine}",
+    "filtering": ${adguard_filt}
+  },
   "subscription": {
     "enabled": ${sub_enabled},
     "port": 8088
   },
   "adguard": {
     "enabled": ${adguard_enabled},
+    "filtering": ${adguard_filt},
     "web_url": "http://127.0.0.1:3000",
     "tunnel_url": "http://10.8.0.1:3000",
     "doh_url": "https://${vpn_domain:-$server_ip}/dns-query",
@@ -968,8 +993,13 @@ setup_adguard() {
     local conf_file="$VPN_DIR/adguard/conf/AdGuardHome.yaml"
     if [[ -f "$template_file" ]]; then
         local adg_pwd=""
+        local filt_val="true"
         if [[ -f "$VPN_DIR/manifest.json" ]]; then
             adg_pwd=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print(m.get('adguard', {}).get('password', ''))" 2>/dev/null || echo "")
+            filt_val=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('adguard', {}).get('filtering', True) else 'false')" 2>/dev/null || echo "true")
+        fi
+        if [[ "${ADGUARD_FILTERING:-1}" == "0" ]]; then
+            filt_val="false"
         fi
         if [[ -z "$adg_pwd" ]]; then
             adg_pwd="admin-secret-pass"
@@ -980,6 +1010,7 @@ import sys
 template_path = sys.argv[1]
 conf_path = sys.argv[2]
 pwd = sys.argv[3]
+protection_val = sys.argv[4]
 try:
     import bcrypt
     pwd_hash = bcrypt.hashpw(pwd.encode("utf-8"), bcrypt.gensalt(10)).decode("utf-8")
@@ -989,11 +1020,12 @@ except Exception:
 with open(template_path, "r", encoding="utf-8") as f:
     content = f.read()
 content = content.replace("__ADGUARD_PASSWORD_HASH__", pwd_hash)
+content = content.replace("__ADGUARD_PROTECTION_ENABLED__", protection_val)
 with open(conf_path, "w", encoding="utf-8") as f:
     f.write(content)
-' "$template_file" "$conf_file" "$adg_pwd"
+' "$template_file" "$conf_file" "$adg_pwd" "$filt_val"
         chmod 600 "$conf_file"
-        log_info "Rendered AdGuard Home configuration to $conf_file"
+        log_info "Rendered AdGuard Home configuration to $conf_file (filtering: $filt_val)"
     fi
 
     local env_file="$VPN_DIR/.env"
@@ -1072,6 +1104,57 @@ render_singbox_config() {
         -e "s|__WARP_SERVER__|${warp_server}|g" \
         -e "s|__WARP_PORT__|${warp_port}|g" \
         "$template_file" > "$config_target"
+
+    # Configure DNS Engine in sing-box config
+    run_python -c '
+import json, sys
+cfg_path = sys.argv[1]
+manifest_path = sys.argv[2]
+try:
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        mf = json.load(f)
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    adg_en = mf.get("adguard", {}).get("enabled", False)
+    if not adg_en:
+        inbounds = cfg.get("inbounds", [])
+        if not any(i.get("tag") == "dns-in" for i in inbounds):
+            inbounds.insert(0, {
+                "type": "dns",
+                "tag": "dns-in",
+                "listen": "127.0.0.1",
+                "listen_port": 53
+            })
+            inbounds.insert(1, {
+                "type": "dns",
+                "tag": "dns-awg-in",
+                "listen": "10.8.0.1",
+                "listen_port": 53
+            })
+        cfg["dns"] = {
+            "servers": [
+                {"tag": "dns-remote", "type": "tls", "server": "1.1.1.1"},
+                {"tag": "dns-direct", "type": "udp", "server": "77.88.8.8"}
+            ],
+            "rules": [
+                {"rule_set": "geosite-ru", "server": "dns-direct"}
+            ],
+            "final": "dns-remote"
+        }
+    else:
+        cfg["dns"] = {
+            "servers": [
+                {"tag": "dns-adguard", "type": "udp", "server": "127.0.0.1", "server_port": 53},
+                {"tag": "dns-direct", "type": "local"}
+            ],
+            "final": "dns-adguard"
+        }
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+except Exception:
+    pass
+' "$config_target" "$manifest_file"
 
     cp -f "$config_target" "$config_sub"
     log_info "Config written to $config_target"
@@ -1217,6 +1300,7 @@ take_baseline_snapshot() {
 main() {
     ENABLE_SUB_WEB="${ENABLE_SUB_WEB:-0}"
     ENABLE_ADGUARD="${ENABLE_ADGUARD:-0}"
+    ADGUARD_FILTERING="${ADGUARD_FILTERING:-1}"
     ROLLBACK_BASELINE="${ROLLBACK_BASELINE:-0}"
     SKIP_ASSERTIONS="${SKIP_ASSERTIONS:-0}"
     local rollback_target="latest"
@@ -1228,6 +1312,17 @@ main() {
                 ;;
             --enable-adguard)
                 ENABLE_ADGUARD=1
+                ;;
+            --no-filter|--without-filtering)
+                ADGUARD_FILTERING=0
+                ;;
+            --dns-engine=*)
+                local eng="${arg#*=}"
+                if [[ "$eng" == "adguard" ]]; then
+                    ENABLE_ADGUARD=1
+                else
+                    ENABLE_ADGUARD=0
+                fi
                 ;;
             --rollback|-r)
                 ROLLBACK_BASELINE=1
