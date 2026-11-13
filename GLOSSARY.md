@@ -67,3 +67,11 @@ _Avoid_: Conditional forwarder, DNS bypass, dual DNS
 **ECS Control**:
 Explicit suppression of EDNS0 Client Subnet data in upstream DNS requests to prevent foreign AI providers from detecting user geographic origin.
 _Avoid_: Subnet stripping, IP masking
+
+**Remote Management**:
+A client-side or node-side REST/WebSocket control protocol (`clash_api` in Sing-box) exposing real-time connection inspection, RTT delay benchmarking, log streams, and live proxy group switching without service restart.
+_Avoid_: Remote desktop, VPN management, admin backend
+
+**Web Dashboard**:
+An autonomous web interface (e.g. Metacubexd, Yacd) connected to the Remote Management API, providing visual routing telemetry and one-click node switching.
+_Avoid_: Admin panel, web console

@@ -229,7 +229,12 @@ rules:
     return yaml_text.strip() + "\n"
 
 
-def build_singbox_json(manifest, user, vpn_dir=None):
+def get_clash_api_secret(user):
+    uuid = user.get("uuid", "") or user.get("sub_token", "") or user.get("name", "vpn-user")
+    return hashlib.sha256(f"singbox-api:{uuid}".encode("utf-8")).hexdigest()[:16]
+
+
+def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=9090):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
@@ -486,6 +491,27 @@ def build_singbox_json(manifest, user, vpn_dir=None):
             "auto_detect_interface": True
         }
     }
+
+    secret = get_clash_api_secret(user)
+    listen_ip = "0.0.0.0" if lan_access else "127.0.0.1"
+    try:
+        port_num = int(api_port)
+        if not (1024 <= port_num <= 65535):
+            port_num = 9090
+    except (ValueError, TypeError):
+        port_num = 9090
+
+    config["experimental"] = {
+        "clash_api": {
+            "external_controller": f"{listen_ip}:{port_num}",
+            "external_ui": "metacubexd",
+            "external_ui_download_url": "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip",
+            "external_ui_download_detour": dns_detour,
+            "secret": secret,
+            "default_mode": "rule"
+        }
+    }
+
     return json.dumps(config, indent=2, ensure_ascii=False) + "\n"
 
 
@@ -736,6 +762,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     sub_token = user.get("sub_token", "")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
+    clash_secret = get_clash_api_secret(user)
 
     nodes = get_nodes(manifest, vpn_dir)
     health_data = load_node_health(vpn_dir)
@@ -1047,6 +1074,35 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
       {''.join(proto_cards)}
     </div>
 
+    <h2 class="section-title">🛠️ Отладка и тестирование (Sing-box Web Dashboard)</h2>
+    <div class="card" style="margin-bottom: 24px; border-left: 4px solid var(--emerald);">
+      <div class="card-header">
+        <div>
+          <h3 class="proto-title">🎛️ Встроенное удаленное управление (Clash API)</h3>
+          <p class="proto-desc" style="margin-top: 4px;">
+            В клиенте Sing-box встроен веб-дашборд (Metacubexd) для живого мониторинга трафика, правил маршрутизации и замера RTT-задержек нод.
+          </p>
+        </div>
+        <span class="badge badge-healthy">Включено</span>
+      </div>
+      <div style="margin-top: 14px; display: flex; flex-direction: column; gap: 10px;">
+        <div style="font-size: 13px; color: #cbd5e1;">
+          🌐 <strong>Web UI:</strong> <a href="http://127.0.0.1:9090/ui" target="_blank" style="color: var(--primary); text-decoration: underline; font-weight: 600;">http://127.0.0.1:9090/ui</a>
+          <span style="color: var(--text-muted); font-size: 12px; margin-left: 6px;">(открывается в браузере при запущенном Sing-box)</span>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <span style="font-size: 13px; color: #cbd5e1;">🔑 <strong>Секретный токен:</strong></span>
+          <code style="background: rgba(0,0,0,0.35); padding: 5px 10px; border-radius: 6px; font-family: monospace; color: #38bdf8; font-size: 13px;">{clash_secret}</code>
+          <button class="btn btn-outline" style="padding: 5px 12px; font-size: 12px;" onclick="copyText('{clash_secret}', this)">📋 Копировать токен</button>
+        </div>
+        <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5; background: rgba(255,255,255,0.03); padding: 10px; border-radius: 6px;">
+          💡 <strong>Параметры для удаленного тестирования:</strong><br>
+          • Добавьте <code>?lan=1</code> к ссылке подписки, чтобы открыть дашборд со смартфона на ПК по Wi-Fi (<code>http://&lt;IP-телефона&gt;:9090/ui</code>).<br>
+          • Чтобы сменить порт контроллера, используйте <code>?api_port=9095</code>.
+        </div>
+      </div>
+    </div>
+
     <footer>
       VPN Installer • Защищенный отказоустойчивый шлюз • Доставка профилей без слежения
     </footer>
@@ -1276,7 +1332,18 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             content_type = "application/x-yaml; charset=utf-8"
             filename = "vpn-clash.yaml"
         elif selected_format == "singbox":
-            payload = build_singbox_json(manifest_data, target_user, vpn_dir).encode("utf-8")
+            lan_val = query.get("lan", [None])[0] or query.get("remote", [None])[0]
+            lan_access = str(lan_val).lower() in ("1", "true", "yes") if lan_val is not None else False
+            api_port_val = query.get("api_port", [None])[0]
+            api_port = 9090
+            if api_port_val:
+                try:
+                    p = int(api_port_val)
+                    if 1024 <= p <= 65535:
+                        api_port = p
+                except (ValueError, TypeError):
+                    pass
+            payload = build_singbox_json(manifest_data, target_user, vpn_dir, lan_access=lan_access, api_port=api_port).encode("utf-8")
             content_type = "application/json; charset=utf-8"
             filename = "config.json"
         elif selected_format == "awg":

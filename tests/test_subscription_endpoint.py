@@ -267,6 +267,25 @@ class TestSubscriptionEndpoint:
             status, headers, body = fetch(f"/sub/{active_token}", ua="sing-box/1.9.0")
             assert status == 200
             singbox_cfg = json.loads(body)
+            assert "experimental" in singbox_cfg
+            assert singbox_cfg["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
+            assert singbox_cfg["experimental"]["clash_api"]["external_ui"] == "metacubexd"
+            assert "metacubexd" in singbox_cfg["experimental"]["clash_api"]["external_ui_download_url"]
+            assert len(singbox_cfg["experimental"]["clash_api"]["secret"]) == 16
+            assert singbox_cfg["experimental"]["clash_api"]["default_mode"] == "rule"
+
+            # LAN & Custom port via query parameters
+            status, _, lan_body = fetch(f"/sub/{active_token}?format=singbox&lan=1&api_port=9095")
+            assert status == 200
+            lan_cfg = json.loads(lan_body)
+            assert lan_cfg["experimental"]["clash_api"]["external_controller"] == "0.0.0.0:9095"
+
+            # HTML dashboard contains Clash API / Web Dashboard info
+            status, _, html_body = fetch(f"/sub/{active_token}?format=html")
+            assert status == 200
+            assert "http://127.0.0.1:9090/ui" in html_body
+            assert singbox_cfg["experimental"]["clash_api"]["secret"] in html_body
+
             assert "inbounds" in singbox_cfg
             tun_inbounds = [ib for ib in singbox_cfg["inbounds"] if ib.get("type") == "tun"]
             assert len(tun_inbounds) > 0, "Must configure TUN inbound"
@@ -474,4 +493,58 @@ class TestSubscriptionEndpoint:
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+
+    def test_singbox_clash_api_unit_and_deterministic_secret(self):
+        """Ticket 01, 02, 04: Test deterministic secret generation and Clash API options."""
+        import importlib.util
+        import hashlib
+        sub_server_path = REPO_ROOT / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        user = {
+            "name": "tester",
+            "uuid": "abcdef01-2345-6789-abcd-ef0123456789",
+            "password": "secretpassword",
+            "sub_token": "token123"
+        }
+        manifest = {
+            "server": {"domain": "vpn.example.com", "ipv4": "198.51.100.1"},
+            "protocols": {
+                "vless_reality": {"enabled": True, "public_key": "abc", "short_id": "def"},
+                "hysteria2": {"enabled": True}
+            }
+        }
+
+        # 1. Deterministic secret
+        secret1 = sub_server.get_clash_api_secret(user)
+        secret2 = sub_server.get_clash_api_secret(user)
+        assert secret1 == secret2
+        assert len(secret1) == 16
+        expected_secret = hashlib.sha256(f"singbox-api:{user['uuid']}".encode("utf-8")).hexdigest()[:16]
+        assert secret1 == expected_secret
+
+        # 2. Default controller (127.0.0.1:9090)
+        cfg1_str = sub_server.build_singbox_json(manifest, user)
+        cfg1 = json.loads(cfg1_str)
+        assert "experimental" in cfg1
+        api1 = cfg1["experimental"]["clash_api"]
+        assert api1["external_controller"] == "127.0.0.1:9090"
+        assert api1["external_ui"] == "metacubexd"
+        assert "metacubexd" in api1["external_ui_download_url"]
+        assert api1["secret"] == expected_secret
+        assert api1["default_mode"] == "rule"
+
+        # 3. LAN access (0.0.0.0:9090)
+        cfg2 = json.loads(sub_server.build_singbox_json(manifest, user, lan_access=True))
+        assert cfg2["experimental"]["clash_api"]["external_controller"] == "0.0.0.0:9090"
+
+        # 4. Custom port
+        cfg3 = json.loads(sub_server.build_singbox_json(manifest, user, lan_access=True, api_port=9095))
+        assert cfg3["experimental"]["clash_api"]["external_controller"] == "0.0.0.0:9095"
+
+        # 5. Invalid port fallback
+        cfg4 = json.loads(sub_server.build_singbox_json(manifest, user, api_port="invalid"))
+        assert cfg4["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
 
