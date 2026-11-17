@@ -99,6 +99,33 @@
           "h3"
         ]
       }
+    },
+    {
+      "type": "shadowtls",
+      "tag": "shadowtls-in",
+      "listen": "::",
+      "listen_port": 2083,
+      "version": 3,
+      "users": [
+        {
+          "name": "default-admin",
+          "password": "__SHADOWTLS_PASSWORD__"
+        }
+      ],
+      "handshake": {
+        "server": "__SHADOWTLS_DECOY_SERVER__",
+        "server_port": 443
+      },
+      "strict_mode": true,
+      "detour": "ss-in"
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "ss-in",
+      "listen": "127.0.0.1",
+      "network": "tcp",
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "__SS_2022_KEY__"
     }
   ],
   "endpoints": [

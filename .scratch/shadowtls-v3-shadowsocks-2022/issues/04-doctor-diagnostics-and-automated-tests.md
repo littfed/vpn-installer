@@ -4,9 +4,9 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Add TCP port 2083 listening check in `scripts/doctor.py`.
-- [ ] Add TLS 1.3 handshake verification against port 2083 in `scripts/doctor.py`.
-- [ ] Add unit tests in `tests/test_shadowtls.py` for template rendering and subscription generation.
-- [ ] Verify test suite passes with pytest.
+- [x] Add TCP port 2083 listening check in `scripts/doctor.py`.
+- [x] Add TLS 1.3 handshake verification against port 2083 in `scripts/doctor.py`.
+- [x] Add unit tests in `tests/test_shadowtls.py` for template rendering and subscription generation.
+- [x] Verify test suite passes with pytest.

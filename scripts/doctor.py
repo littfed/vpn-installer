@@ -122,6 +122,9 @@ def check_doctor(vpn_dir=None):
             (8443, "udp", "TUIC v5"),
             (48291, "udp", "AmneziaWG")
         ]
+        stls_cfg = mdata.get("protocols", {}).get("shadowtls", {})
+        if stls_cfg.get("enabled"):
+            expected_ports.append((stls_cfg.get("port", 2083), "tcp", "ShadowTLS v3"))
         for port, proto, desc in expected_ports:
             needle = f":{port} "
             found = False

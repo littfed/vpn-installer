@@ -176,6 +176,31 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
     alpn:
       - h3""")
 
+        stls = node.get("protocols", {}).get("shadowtls")
+        stls_status = nh.get("shadowtls", {}).get("status", "healthy")
+        if stls and stls.get("enabled", True):
+            stls_name = f"{node_name} - ShadowTLS" if len(nodes) > 1 else "ShadowTLS"
+            proxy_names.append(stls_name)
+            if stls_status == "healthy":
+                healthy_names.append(stls_name)
+            else:
+                degraded_names.append(stls_name)
+            stls_port = stls.get("port", 2083)
+            stls_pwd = stls.get("password", "")
+            ss_key = stls.get("ss_key", "")
+            stls_sni = stls.get("decoy_sni", "gateway.icloud.com")
+            proxies_list.append(f"""  - name: "{stls_name}"
+    type: ss
+    server: {host}
+    port: {stls_port}
+    cipher: 2022-blake3-aes-128-gcm
+    password: "{ss_key}"
+    plugin: shadow-tls
+    plugin-opts:
+      host: "{stls_sni}"
+      password: "{stls_pwd}"
+      version: 3""")
+
     proxies_yaml = "\n\n".join(proxies_list)
 
     # Active pool excludes degraded/offline if filtering enabled and healthy node exists (fail-open)
@@ -340,6 +365,47 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
                     ],
                     "insecure": True
                 }
+            })
+
+        stls = node.get("protocols", {}).get("shadowtls")
+        stls_status = nh.get("shadowtls", {}).get("status", "healthy")
+        if stls and stls.get("enabled", True):
+            stls_tag = f"{node_name}-ShadowTLS" if len(nodes) > 1 else "shadowtls-proxy"
+            stls_transport_tag = f"{stls_tag}-transport"
+            proxy_tags.append(stls_tag)
+            if stls_status == "healthy":
+                healthy_tags.append(stls_tag)
+            else:
+                degraded_tags.append(stls_tag)
+            stls_port = stls.get("port", 2083)
+            stls_pwd = stls.get("password", "")
+            ss_key = stls.get("ss_key", "")
+            stls_sni = stls.get("decoy_sni", "gateway.icloud.com")
+
+            outbounds.append({
+                "type": "shadowtls",
+                "tag": stls_transport_tag,
+                "server": host,
+                "server_port": stls_port,
+                "version": 3,
+                "password": stls_pwd,
+                "tls": {
+                    "enabled": True,
+                    "server_name": stls_sni,
+                    "utls": {
+                        "enabled": True,
+                        "fingerprint": "chrome"
+                    }
+                }
+            })
+            outbounds.append({
+                "type": "shadowsocks",
+                "tag": stls_tag,
+                "server": host,
+                "server_port": stls_port,
+                "method": "2022-blake3-aes-128-gcm",
+                "password": ss_key,
+                "detour": stls_transport_tag
             })
 
     if len(proxy_tags) > 1:
@@ -797,6 +863,8 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
             proto_badges.append('<span class="tag">Hysteria 2</span>')
         if node.get("protocols", {}).get("tuic", {}).get("enabled", True):
             proto_badges.append('<span class="tag">TUIC v5</span>')
+        if node.get("protocols", {}).get("shadowtls", {}).get("enabled", True):
+            proto_badges.append('<span class="tag">ShadowTLS v3</span>')
         if node.get("protocols", {}).get("amneziawg", {}).get("enabled", True):
             proto_badges.append('<span class="tag">AmneziaWG</span>')
 
@@ -1221,6 +1289,21 @@ def build_base64_uris(manifest, user, vpn_dir=None):
             tuic_sni = tuic.get("sni", hy2.get("sni", vless.get("sni", "gateway.icloud.com")))
             uris.append(
                 f"tuic://{uuid}:{password}@{host}:{tuic.get('port', 8443)}/?sni={tuic_sni}&congestion_control=bbr&alpn=h3&allow_insecure=1#{username}-TUIC{suffix}{tuic_flag}"
+            )
+
+        stls = node.get("protocols", {}).get("shadowtls")
+        stls_status = nh.get("shadowtls", {}).get("status", "healthy")
+        stls_flag = "-DEGRADED" if stls_status == "degraded" else ""
+        if stls and stls.get("enabled", True):
+            stls_port = stls.get("port", 2083)
+            stls_pwd = stls.get("password", "")
+            ss_key = stls.get("ss_key", "")
+            stls_sni = stls.get("decoy_sni", "gateway.icloud.com")
+            ss_userinfo = base64.b64encode(f"2022-blake3-aes-128-gcm:{ss_key}".encode()).decode().rstrip("=")
+            plugin_val = f"shadow-tls;host={stls_sni};password={stls_pwd};version=3"
+            plugin_param = quote(plugin_val)
+            uris.append(
+                f"ss://{ss_userinfo}@{host}:{stls_port}?plugin={plugin_param}#{username}-ShadowTLS{suffix}{stls_flag}"
             )
 
     raw_text = "\n".join(uris) + "\n"

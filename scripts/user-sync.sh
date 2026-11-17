@@ -99,6 +99,10 @@ elif os.path.exists(template_file):
             t_text = t_text.replace("__WARP_RESERVED__", json.dumps(warp.get("reserved", [0, 0, 0])))
             t_text = t_text.replace("__WARP_SERVER__", warp.get("server", "162.159.192.1"))
             t_text = t_text.replace("__WARP_PORT__", str(warp.get("server_port", 2408)))
+            stls = m.get("protocols", {}).get("shadowtls", {})
+            t_text = t_text.replace("__SHADOWTLS_PASSWORD__", stls.get("password", ""))
+            t_text = t_text.replace("__SHADOWTLS_DECOY_SERVER__", stls.get("decoy_sni", "gateway.icloud.com"))
+            t_text = t_text.replace("__SS_2022_KEY__", stls.get("ss_key", ""))
     config = json.loads(t_text)
 else:
     sys.exit("Error: Neither config.json nor config.json.template was found.")
@@ -143,6 +147,11 @@ for inbound in config.get("inbounds", []):
             }
         ]
     elif ib_type == "shadowsocks":
+        # Internal loopback detour for ShadowTLS should not have multi-user overrides
+        if inbound.get("tag") == "ss-in":
+            if "users" in inbound:
+                del inbound["users"]
+            continue
         ss_users = [
             {
                 "name": u.get("name", "user"),

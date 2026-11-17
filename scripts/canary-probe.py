@@ -556,16 +556,8 @@ def build_clash_api_probe_config(nodes_data, user, controller_port, secret):
         # 4. ShadowTLS v3
         stls = protocols.get("shadowtls", {})
         if stls and stls.get("enabled", True) and stls.get("password"):
-            ss_tag = f"{clean_name}-stls-ss"
-            stls_tag = f"{clean_name}-shadowtls"
-            outbounds.append({
-                "type": "shadowsocks",
-                "tag": ss_tag,
-                "server": host,
-                "server_port": stls.get("port", 2083),
-                "method": stls.get("ss_method", "2022-blake3-aes-128-gcm"),
-                "password": stls.get("ss_key", user_pass)
-            })
+            stls_tag = f"{clean_name}-stls-transport"
+            ss_tag = f"{clean_name}-shadowtls"
             outbounds.append({
                 "type": "shadowtls",
                 "tag": stls_tag,
@@ -577,10 +569,18 @@ def build_clash_api_probe_config(nodes_data, user, controller_port, secret):
                     "enabled": True,
                     "server_name": stls.get("decoy_sni", "gateway.icloud.com"),
                     "utls": {"enabled": True, "fingerprint": "chrome"}
-                },
-                "detour": ss_tag
+                }
             })
-            proxy_tags.append((node_name, "shadowtls", stls_tag))
+            outbounds.append({
+                "type": "shadowsocks",
+                "tag": ss_tag,
+                "server": host,
+                "server_port": stls.get("port", 2083),
+                "method": stls.get("ss_method", "2022-blake3-aes-128-gcm"),
+                "password": stls.get("ss_key", user_pass),
+                "detour": stls_tag
+            })
+            proxy_tags.append((node_name, "shadowtls", ss_tag))
 
     # Direct outbound as fallback
     outbounds.append({"type": "direct", "tag": "direct"})

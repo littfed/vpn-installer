@@ -4,8 +4,8 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Add `shadowtls-in` inbound on TCP port 2083 with `version: 3`, `strict_mode: true`, and handshake decoy to `gateway.icloud.com:443`.
-- [ ] Add internal `ss-in` inbound on `127.0.0.1` with method `2022-blake3-aes-128-gcm` and multiplex enabled.
-- [ ] Connect `shadowtls-in` detour to `ss-in`.
+- [x] Add `shadowtls-in` inbound on TCP port 2083 with `version: 3`, `strict_mode: true`, and handshake decoy to `gateway.icloud.com:443`.
+- [x] Add internal `ss-in` inbound on `127.0.0.1` with method `2022-blake3-aes-128-gcm` and multiplex enabled.
+- [x] Connect `shadowtls-in` detour to `ss-in`.

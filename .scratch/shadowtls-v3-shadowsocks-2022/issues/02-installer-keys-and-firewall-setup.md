@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Add password and 16-byte base64 SS key generation in `scripts/install.sh`.
-- [ ] Save ShadowTLS metadata in `manifest.json` under `"shadowtls"`.
-- [ ] Add TCP port 2083 to UFW and iptables rules in `scripts/firewall-setup.sh`.
-- [ ] Render configuration template with ShadowTLS credentials.
+- [x] Add password and 16-byte base64 SS key generation in `scripts/install.sh`.
+- [x] Save ShadowTLS metadata in `manifest.json` under `"shadowtls"`.
+- [x] Add TCP port 2083 to UFW and iptables rules in `scripts/firewall-setup.sh`.
+- [x] Render configuration template with ShadowTLS credentials.

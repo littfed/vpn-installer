@@ -89,6 +89,7 @@ teardown_firewall() {
         ufw delete allow 443/udp 2>/dev/null || true
         ufw delete allow 8443/tcp 2>/dev/null || true
         ufw delete allow 8443/udp 2>/dev/null || true
+        ufw delete allow 2083/tcp 2>/dev/null || true
         ufw delete allow 48291/udp 2>/dev/null || true
         ufw delete allow 20000:30000/udp 2>/dev/null || true
         ufw route delete allow in on awg0 2>/dev/null || true
@@ -115,6 +116,7 @@ setup_firewall() {
         ufw allow 443/udp 2>/dev/null || true
         ufw allow 8443/tcp 2>/dev/null || true
         ufw allow 8443/udp 2>/dev/null || true
+        ufw allow 2083/tcp 2>/dev/null || true
         ufw allow 48291/udp 2>/dev/null || true
         ufw allow 20000:30000/udp 2>/dev/null || true
         ufw allow from 172.16.0.0/12 to any port 3000 proto tcp 2>/dev/null || true

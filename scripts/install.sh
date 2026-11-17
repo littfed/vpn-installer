@@ -515,6 +515,37 @@ with open(manifest_file, "w", encoding="utf-8") as f:
 ' "$manifest_file" "$req_adguard_enabled" "$req_filtering"
         fi
 
+        local has_stls=""
+        has_stls=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('yes' if m.get('protocols',{}).get('shadowtls') else 'no')" 2>/dev/null || echo "no")
+        if [[ "$has_stls" != "yes" ]]; then
+            log_info "Manifest lacks ShadowTLS. Generating ShadowTLS v3 credentials..."
+            local stls_pwd="" ss_key=""
+            stls_pwd=$(run_python -c 'import secrets; print(secrets.token_urlsafe(16))' 2>/dev/null || openssl rand -hex 16)
+            ss_key=$(run_python -c 'import secrets, base64; print(base64.b64encode(secrets.token_bytes(16)).decode())' 2>/dev/null || openssl rand -base64 16)
+            run_python -c '
+import json, sys
+manifest_file = sys.argv[1]
+pwd = sys.argv[2]
+key = sys.argv[3]
+try:
+    with open(manifest_file, "r", encoding="utf-8") as f:
+        m = json.load(f)
+    m.setdefault("protocols", {})["shadowtls"] = {
+        "enabled": True,
+        "port": 2083,
+        "version": 3,
+        "decoy_sni": "gateway.icloud.com",
+        "password": pwd,
+        "ss_method": "2022-blake3-aes-128-gcm",
+        "ss_key": key
+    }
+    with open(manifest_file, "w", encoding="utf-8") as f:
+        json.dump(m, f, indent=2)
+except Exception:
+    pass
+' "$manifest_file" "$stls_pwd" "$ss_key" 2>/dev/null || true
+        fi
+
         log_info "Manifest verified at $manifest_file, skipping core key generation."
         return 0
     fi
@@ -618,6 +649,20 @@ except Exception:
     if [[ -z "$hy2_pwd" ]]; then
         hy2_pwd="hy2pwd$(date +%s%N 2>/dev/null || date +%s)"
         hy2_obfs="obfs$(date +%s%N 2>/dev/null || date +%s)"
+    fi
+
+    # ShadowTLS v3 and Shadowsocks-2022 credentials
+    local stls_pwd=""
+    local ss_key=""
+    if [[ -f "$VPN_DIR/manifest.json" ]]; then
+        stls_pwd=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print(m.get('protocols', {}).get('shadowtls', {}).get('password', ''))" 2>/dev/null || true)
+        ss_key=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print(m.get('protocols', {}).get('shadowtls', {}).get('ss_key', ''))" 2>/dev/null || true)
+    fi
+    if [[ -z "$stls_pwd" ]]; then
+        stls_pwd=$(run_python -c 'import secrets; print(secrets.token_urlsafe(16))' 2>/dev/null || (command -v openssl >/dev/null 2>&1 && openssl rand -hex 16) || echo "stls$(date +%s%N)")
+    fi
+    if [[ -z "$ss_key" ]]; then
+        ss_key=$(run_python -c 'import secrets, base64; print(base64.b64encode(secrets.token_bytes(16)).decode())' 2>/dev/null || (command -v openssl >/dev/null 2>&1 && openssl rand -base64 16) || echo "AAAAAAAAAAAAAAAAAAAAAA==")
     fi
 
     # Cloudflare WARP Egress Keypair and Registration
@@ -746,6 +791,15 @@ print(f"{priv_b64} {pub_b64} {h1} {h2} {h3} {h4} {jc} 40 70 {s1} {s2}")
       "enabled": true,
       "port": 8443,
       "congestion_control": "bbr"
+    },
+    "shadowtls": {
+      "enabled": true,
+      "port": 2083,
+      "version": 3,
+      "decoy_sni": "gateway.icloud.com",
+      "password": "${stls_pwd}",
+      "ss_method": "2022-blake3-aes-128-gcm",
+      "ss_key": "${ss_key}"
     },
     "amneziawg": {
       "enabled": true,
@@ -1086,6 +1140,15 @@ render_singbox_config() {
     warp_server="${warp_server:-162.159.192.1}"
     warp_port="${warp_port:-2408}"
 
+    local stls_pwd stls_sni ss_key
+    stls_pwd=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('shadowtls',{}).get('password',''))" 2>/dev/null || true)
+    stls_sni=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('shadowtls',{}).get('decoy_sni','gateway.icloud.com'))" 2>/dev/null || true)
+    ss_key=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('shadowtls',{}).get('ss_key',''))" 2>/dev/null || true)
+
+    stls_pwd="${stls_pwd:-stls_secret_password}"
+    stls_sni="${stls_sni:-gateway.icloud.com}"
+    ss_key="${ss_key:-AAAAAAAAAAAAAAAAAAAAAA==}"
+
     # Substitute placeholders
     sed \
         -e "s|__NODE_UUID__|${node_uuid}|g" \
@@ -1103,6 +1166,9 @@ render_singbox_config() {
         -e "s|__WARP_RESERVED__|${warp_reserved}|g" \
         -e "s|__WARP_SERVER__|${warp_server}|g" \
         -e "s|__WARP_PORT__|${warp_port}|g" \
+        -e "s|__SHADOWTLS_PASSWORD__|${stls_pwd}|g" \
+        -e "s|__SHADOWTLS_DECOY_SERVER__|${stls_sni}|g" \
+        -e "s|__SS_2022_KEY__|${ss_key}|g" \
         "$template_file" > "$config_target"
 
     # Configure DNS Engine in sing-box config
@@ -1399,7 +1465,7 @@ main() {
     start_services
     if [[ "$SKIP_ASSERTIONS" != "1" && "$SKIP_CONTAINER_START" != "1" ]]; then
         assert_step "Core Containers Running" 'docker inspect -f "{{.State.Running}}" sing-box-vpn 2>/dev/null | grep -q true && docker inspect -f "{{.State.Running}}" amneziawg 2>/dev/null | grep -q true' 'Core containers sing-box or amneziawg are not running.'
-        assert_step "Listening VPN Ports" 'ss -tulpn 2>/dev/null | grep -E ":(443|8443|48291)\b" >/dev/null' 'Expected ports (443, 8443, 48291) are not listening.'
+        assert_step "Listening VPN Ports" 'ss -tulpn 2>/dev/null | grep -E ":(443|2083|8443|48291)\b" >/dev/null' 'Expected ports (443, 2083, 8443, 48291) are not listening.'
     fi
 
     log_info "All installation steps and post-flight assertions passed successfully!"

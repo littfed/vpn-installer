@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Add Sing-box outbound generator for `shadowtls` + `shadowsocks` combo.
-- [ ] Add Clash.Meta proxy block generator with plugin `shadow-tls`.
-- [ ] Add SIP002/ShadowTLS URI link generation in subscription endpoint.
+- [x] Add Sing-box outbound generator for `shadowtls` + `shadowsocks` combo.
+- [x] Add Clash.Meta proxy block generator with plugin `shadow-tls`.
+- [x] Add SIP002/ShadowTLS URI link generation in subscription endpoint.
