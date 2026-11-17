@@ -199,7 +199,7 @@ setup_directories() {
     chmod 700 "$VPN_DIR"
 
     # Copy templates, scripts and CLI
-    if [[ -f "${VPN_DIR}/templates/docker-compose.yml" && ! -f "$VPN_DIR/docker-compose.yml" ]]; then
+    if [[ -f "${VPN_DIR}/templates/docker-compose.yml" ]]; then
         cp -f "${VPN_DIR}/templates/docker-compose.yml" "$VPN_DIR/docker-compose.yml"
     fi
 
@@ -1319,7 +1319,11 @@ start_services() {
 
     log_info "Starting services via Docker Compose..."
     cd "$VPN_DIR"
-    docker compose up -d --remove-orphans
+    if [[ "$ENABLE_ADGUARD" == "true" ]]; then
+        docker compose --profile adguard up -d --remove-orphans
+    else
+        docker compose up -d --remove-orphans
+    fi
     docker compose kill -s HUP sing-box 2>/dev/null || docker compose restart sing-box 2>/dev/null || true
 
     log_info "Verifying open ports (80/TCP, 443/TCP, 443/UDP, 8443/TCP)..."
