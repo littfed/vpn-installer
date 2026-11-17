@@ -252,32 +252,69 @@ if not awg or not awg.get("enabled", True):
 
 awg_port = awg.get("port", 48291)
 awg_priv = awg.get("private_key", "")
+awg_hpk = awg.get("header_protection_key", "")
+awg_psk = awg.get("preshared_key", "")
 awg_jc = awg.get("jc", 5)
-awg_jmin = awg.get("jmin", 40)
-awg_jmax = awg.get("jmax", 70)
-awg_s1 = awg.get("s1", 35)
-awg_s2 = awg.get("s2", 55)
-awg_h1 = awg.get("h1", 123456)
-awg_h2 = awg.get("h2", 234567)
-awg_h3 = awg.get("h3", 345678)
-awg_h4 = awg.get("h4", 456789)
+awg_jmin = awg.get("jmin", 10)
+awg_jmax = awg.get("jmax", 50)
+awg_s1 = awg.get("s1", 15)
+awg_s2 = awg.get("s2", 15)
+awg_s3 = awg.get("s3", 15)
+awg_s4 = awg.get("s4", 15)
+awg_h1 = awg.get("h1", 1)
+awg_h2 = awg.get("h2", 2)
+awg_h3 = awg.get("h3", 3)
+awg_h4 = awg.get("h4", 4)
+rekey_after = awg.get("rekey_after_time", "100-120")
+rekey_timeout = awg.get("rekey_timeout", "3-7")
+reject_after = awg.get("reject_after_time", "150-180")
+keepalive_timeout = awg.get("keepalive_timeout", "5-15")
+max_handshakes = awg.get("max_handshake_attempts", "15-20")
+random_trailers = awg.get("random_trailers", True)
+disable_cookies = awg.get("disable_cookies", True)
+i1 = awg.get("i1", "")
 
 lines = [
     "[Interface]",
     "Address = 10.8.0.1/16",
     f"ListenPort = {awg_port}",
     f"PrivateKey = {awg_priv}",
+]
+
+if awg_hpk:
+    lines.append(f"HeaderProtectionKey = {awg_hpk}")
+
+lines.extend([
     f"Jc = {awg_jc}",
     f"Jmin = {awg_jmin}",
     f"Jmax = {awg_jmax}",
     f"S1 = {awg_s1}",
     f"S2 = {awg_s2}",
+    f"S3 = {awg_s3}",
+    f"S4 = {awg_s4}",
     f"H1 = {awg_h1}",
     f"H2 = {awg_h2}",
     f"H3 = {awg_h3}",
     f"H4 = {awg_h4}",
-    ""
-]
+])
+
+if rekey_after:
+    lines.append(f"RekeyAfterTime = {rekey_after}")
+if rekey_timeout:
+    lines.append(f"RekeyTimeout = {rekey_timeout}")
+if reject_after:
+    lines.append(f"RejectAfterTime = {reject_after}")
+if keepalive_timeout:
+    lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
+if max_handshakes:
+    lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
+if random_trailers:
+    lines.append("RandomTrailers = on")
+if disable_cookies:
+    lines.append("DisableCookies = on")
+if i1:
+    lines.append(f"I1 = {i1}")
+lines.append("")
 
 users = []
 if os.path.exists(uf):
@@ -297,10 +334,13 @@ for u in users:
     for dev_name, dev_info in devs.items():
         dev_pub = dev_info.get("public_key", "")
         dev_ip = dev_info.get("ip", "10.8.0.2/32")
+        dev_psk = dev_info.get("preshared_key") or awg_psk
         if dev_pub:
             lines.append("[Peer]")
             lines.append(f"# User: {u_name} (device: {dev_name})")
             lines.append(f"PublicKey = {dev_pub}")
+            if dev_psk:
+                lines.append(f"PresharedKey = {dev_psk}")
             lines.append(f"AllowedIPs = {dev_ip}")
             lines.append("")
 
@@ -310,9 +350,15 @@ with open(out, "w", encoding="utf-8") as f:
     fi
 
     if [[ -f "$COMPOSE_FILE" ]] && command -v docker >/dev/null 2>&1; then
-        if docker compose -f "$COMPOSE_FILE" ps amneziawg 2>/dev/null | grep -E -q "Up|running"; then
-            if ! docker compose -f "$COMPOSE_FILE" exec -T amneziawg sh -c 'awg syncconf awg0 <(awg-quick strip /opt/amnezia/awg/awg0.conf)' 2>/dev/null; then
-                docker compose -f "$COMPOSE_FILE" restart amneziawg 2>/dev/null || true
+        local awg_cnt=""
+        if docker compose -f "$COMPOSE_FILE" ps amnezia-awg2 2>/dev/null | grep -E -q "Up|running"; then
+            awg_cnt="amnezia-awg2"
+        elif docker compose -f "$COMPOSE_FILE" ps amneziawg 2>/dev/null | grep -E -q "Up|running"; then
+            awg_cnt="amneziawg"
+        fi
+        if [[ -n "$awg_cnt" ]]; then
+            if ! docker compose -f "$COMPOSE_FILE" exec -T "$awg_cnt" sh -c 'awg syncconf awg0 <(awg-quick strip /opt/amnezia/awg/awg0.conf)' 2>/dev/null; then
+                docker compose -f "$COMPOSE_FILE" restart "$awg_cnt" 2>/dev/null || true
             fi
         fi
     fi

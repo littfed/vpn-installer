@@ -412,43 +412,88 @@ with open(manifest_file, "w", encoding="utf-8") as f:
             log_info "Saved MTProto credentials to $manifest_file"
         fi
 
-        local has_awg=""
-        has_awg=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('yes' if m.get('protocols',{}).get('amneziawg') else 'no')" 2>/dev/null || echo "no")
-        if [[ "$has_awg" != "yes" ]]; then
-            log_info "Manifest lacks AmneziaWG. Generating AmneziaWG parameters..."
+        local has_awg_v31=""
+        has_awg_v31=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('yes' if m.get('protocols',{}).get('amneziawg',{}).get('header_protection_key') else 'no')" 2>/dev/null || echo "no")
+        if [[ "$has_awg_v31" != "yes" ]]; then
+            log_info "Manifest lacks AmneziaWG 3.1 parameters. Upgrading AmneziaWG to 3.1 Transport Protection..."
             run_python -c '
 import json, sys, secrets, base64
 manifest_file = sys.argv[1]
-try:
-    from cryptography.hazmat.primitives.asymmetric import x25519
-    priv = x25519.X25519PrivateKey.generate()
-    pub = priv.public_key()
-    priv_b64 = base64.b64encode(priv.private_bytes_raw()).decode()
-    pub_b64 = base64.b64encode(pub.public_bytes_raw()).decode()
-except Exception:
-    priv_b64 = base64.b64encode(secrets.token_bytes(32)).decode()
-    pub_b64 = base64.b64encode(secrets.token_bytes(32)).decode()
 with open(manifest_file, "r", encoding="utf-8") as f:
     m = json.load(f)
-m.setdefault("protocols", {})["amneziawg"] = {
-    "enabled": True,
-    "port": 48291,
-    "private_key": priv_b64,
-    "public_key": pub_b64,
-    "jc": secrets.randbelow(5) + 4,
-    "jmin": 40,
-    "jmax": 70,
-    "s1": secrets.randbelow(40) + 20,
-    "s2": secrets.randbelow(40) + 40,
-    "h1": secrets.randbelow(1900000000) + 10000000,
-    "h2": secrets.randbelow(1900000000) + 10000000,
-    "h3": secrets.randbelow(1900000000) + 10000000,
-    "h4": secrets.randbelow(1900000000) + 10000000
-}
+
+awg = m.setdefault("protocols", {}).setdefault("amneziawg", {})
+awg["enabled"] = True
+awg["version"] = "3.1"
+awg.setdefault("port", 48291)
+
+if not awg.get("private_key") or not awg.get("public_key"):
+    try:
+        from cryptography.hazmat.primitives.asymmetric import x25519
+        priv = x25519.X25519PrivateKey.generate()
+        pub = priv.public_key()
+        awg["private_key"] = base64.b64encode(priv.private_bytes_raw()).decode()
+        awg["public_key"] = base64.b64encode(pub.public_bytes_raw()).decode()
+    except Exception:
+        awg["private_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
+        awg["public_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
+
+if not awg.get("header_protection_key"):
+    awg["header_protection_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
+if not awg.get("preshared_key"):
+    awg["preshared_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
+
+awg["s1"] = awg.get("s1", secrets.randbelow(30) + 15)
+awg["s2"] = awg.get("s2", secrets.randbelow(30) + 15)
+if awg["s1"] < 12: awg["s1"] = 15
+if awg["s2"] < 12: awg["s2"] = 15
+awg["s3"] = awg.get("s3", secrets.randbelow(30) + 15)
+awg["s4"] = awg.get("s4", secrets.randbelow(30) + 15)
+
+awg["h1"] = 1
+awg["h2"] = 2
+awg["h3"] = 3
+awg["h4"] = 4
+
+awg["jc"] = awg.get("jc", 5)
+awg["jmin"] = awg.get("jmin", 10)
+awg["jmax"] = awg.get("jmax", 50)
+awg["rekey_after_time"] = awg.get("rekey_after_time", "100-120")
+awg["rekey_timeout"] = awg.get("rekey_timeout", "3-7")
+awg["reject_after_time"] = awg.get("reject_after_time", "150-180")
+awg["keepalive_timeout"] = awg.get("keepalive_timeout", "5-15")
+awg["max_handshake_attempts"] = awg.get("max_handshake_attempts", "15-20")
+awg["random_trailers"] = True
+awg["disable_cookies"] = True
+awg["i1"] = awg.get("i1", "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>")
+
 with open(manifest_file, "w", encoding="utf-8") as f:
     json.dump(m, f, indent=2)
+
+import os
+users_file = os.path.join(os.path.dirname(manifest_file), "users.json")
+if os.path.exists(users_file):
+    try:
+        with open(users_file, "r", encoding="utf-8") as uf:
+            udata = json.load(uf)
+        modified = False
+        node_psk = awg.get("preshared_key", "")
+        for u in udata.get("users", []):
+            devs = u.setdefault("devices", {})
+            if "awg" in u and isinstance(u["awg"], dict) and not u["awg"].get("preshared_key"):
+                u["awg"]["preshared_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
+                modified = True
+            for d in devs.values():
+                if isinstance(d, dict) and not d.get("preshared_key"):
+                    d["preshared_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
+                    modified = True
+        if modified:
+            with open(users_file, "w", encoding="utf-8") as uf:
+                json.dump(udata, uf, indent=2)
+    except Exception:
+        pass
 ' "$manifest_file"
-            log_info "Saved AmneziaWG parameters to $manifest_file"
+            log_info "Saved AmneziaWG 3.1 parameters to $manifest_file"
         fi
 
         local has_sub=""
@@ -724,17 +769,19 @@ try:
 except Exception:
     priv_b64 = base64.b64encode(secrets.token_bytes(32)).decode()
     pub_b64 = base64.b64encode(secrets.token_bytes(32)).decode()
-h1 = secrets.randbelow(1900000000) + 10000000
-h2 = secrets.randbelow(1900000000) + 10000000
-h3 = secrets.randbelow(1900000000) + 10000000
-h4 = secrets.randbelow(1900000000) + 10000000
+hpk = base64.b64encode(secrets.token_bytes(32)).decode()
+psk = base64.b64encode(secrets.token_bytes(32)).decode()
+# AWG 3.1: H1..H4 are 1, 2, 3, 4 for compatibility with HeaderProtectionKey
+h1, h2, h3, h4 = 1, 2, 3, 4
 jc = secrets.randbelow(5) + 4
-s1 = secrets.randbelow(40) + 20
-s2 = secrets.randbelow(40) + 40
-print(f"{priv_b64} {pub_b64} {h1} {h2} {h3} {h4} {jc} 40 70 {s1} {s2}")
+s1 = secrets.randbelow(30) + 15
+s2 = secrets.randbelow(30) + 15
+s3 = secrets.randbelow(30) + 15
+s4 = secrets.randbelow(30) + 15
+print(f"{priv_b64} {pub_b64} {hpk} {psk} {h1} {h2} {h3} {h4} {jc} 10 50 {s1} {s2} {s3} {s4}")
 ')
-    local awg_priv awg_pub awg_h1 awg_h2 awg_h3 awg_h4 awg_jc awg_jmin awg_jmax awg_s1 awg_s2
-    read -r awg_priv awg_pub awg_h1 awg_h2 awg_h3 awg_h4 awg_jc awg_jmin awg_jmax awg_s1 awg_s2 <<< "$awg_vals"
+    local awg_priv awg_pub awg_hpk awg_psk awg_h1 awg_h2 awg_h3 awg_h4 awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4
+    read -r awg_priv awg_pub awg_hpk awg_psk awg_h1 awg_h2 awg_h3 awg_h4 awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4 <<< "$awg_vals"
 
     cat << EOF > "$manifest_file"
 {
@@ -803,18 +850,31 @@ print(f"{priv_b64} {pub_b64} {h1} {h2} {h3} {h4} {jc} 40 70 {s1} {s2}")
     },
     "amneziawg": {
       "enabled": true,
+      "version": "3.1",
       "port": 48291,
       "private_key": "${awg_priv}",
       "public_key": "${awg_pub}",
+      "header_protection_key": "${awg_hpk}",
+      "preshared_key": "${awg_psk}",
       "jc": ${awg_jc},
       "jmin": ${awg_jmin},
       "jmax": ${awg_jmax},
       "s1": ${awg_s1},
       "s2": ${awg_s2},
+      "s3": ${awg_s3},
+      "s4": ${awg_s4},
       "h1": ${awg_h1},
       "h2": ${awg_h2},
       "h3": ${awg_h3},
-      "h4": ${awg_h4}
+      "h4": ${awg_h4},
+      "rekey_after_time": "100-120",
+      "rekey_timeout": "3-7",
+      "reject_after_time": "150-180",
+      "keepalive_timeout": "5-15",
+      "max_handshake_attempts": "15-20",
+      "random_trailers": true,
+      "disable_cookies": true,
+      "i1": "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>"
     }
   },
   "dns": {
@@ -1253,32 +1313,69 @@ if not awg or not awg.get("enabled", True):
 
 awg_port = awg.get("port", 48291)
 awg_priv = awg.get("private_key", "")
+awg_hpk = awg.get("header_protection_key", "")
+awg_psk = awg.get("preshared_key", "")
 awg_jc = awg.get("jc", 5)
-awg_jmin = awg.get("jmin", 40)
-awg_jmax = awg.get("jmax", 70)
-awg_s1 = awg.get("s1", 35)
-awg_s2 = awg.get("s2", 55)
-awg_h1 = awg.get("h1", 123456)
-awg_h2 = awg.get("h2", 234567)
-awg_h3 = awg.get("h3", 345678)
-awg_h4 = awg.get("h4", 456789)
+awg_jmin = awg.get("jmin", 10)
+awg_jmax = awg.get("jmax", 50)
+awg_s1 = awg.get("s1", 15)
+awg_s2 = awg.get("s2", 15)
+awg_s3 = awg.get("s3", 15)
+awg_s4 = awg.get("s4", 15)
+awg_h1 = awg.get("h1", 1)
+awg_h2 = awg.get("h2", 2)
+awg_h3 = awg.get("h3", 3)
+awg_h4 = awg.get("h4", 4)
+rekey_after = awg.get("rekey_after_time", "100-120")
+rekey_timeout = awg.get("rekey_timeout", "3-7")
+reject_after = awg.get("reject_after_time", "150-180")
+keepalive_timeout = awg.get("keepalive_timeout", "5-15")
+max_handshakes = awg.get("max_handshake_attempts", "15-20")
+random_trailers = awg.get("random_trailers", True)
+disable_cookies = awg.get("disable_cookies", True)
+i1 = awg.get("i1", "")
 
 lines = [
     "[Interface]",
     "Address = 10.8.0.1/16",
     f"ListenPort = {awg_port}",
     f"PrivateKey = {awg_priv}",
+]
+
+if awg_hpk:
+    lines.append(f"HeaderProtectionKey = {awg_hpk}")
+
+lines.extend([
     f"Jc = {awg_jc}",
     f"Jmin = {awg_jmin}",
     f"Jmax = {awg_jmax}",
     f"S1 = {awg_s1}",
     f"S2 = {awg_s2}",
+    f"S3 = {awg_s3}",
+    f"S4 = {awg_s4}",
     f"H1 = {awg_h1}",
     f"H2 = {awg_h2}",
     f"H3 = {awg_h3}",
     f"H4 = {awg_h4}",
-    ""
-]
+])
+
+if rekey_after:
+    lines.append(f"RekeyAfterTime = {rekey_after}")
+if rekey_timeout:
+    lines.append(f"RekeyTimeout = {rekey_timeout}")
+if reject_after:
+    lines.append(f"RejectAfterTime = {reject_after}")
+if keepalive_timeout:
+    lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
+if max_handshakes:
+    lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
+if random_trailers:
+    lines.append("RandomTrailers = on")
+if disable_cookies:
+    lines.append("DisableCookies = on")
+if i1:
+    lines.append(f"I1 = {i1}")
+lines.append("")
 
 users = []
 if os.path.exists(uf):
@@ -1298,10 +1395,13 @@ for u in users:
     for dev_name, dev_info in devs.items():
         dev_pub = dev_info.get("public_key", "")
         dev_ip = dev_info.get("ip", "10.8.0.2/32")
+        dev_psk = dev_info.get("preshared_key") or awg_psk
         if dev_pub:
             lines.append("[Peer]")
             lines.append(f"# User: {u_name} (device: {dev_name})")
             lines.append(f"PublicKey = {dev_pub}")
+            if dev_psk:
+                lines.append(f"PresharedKey = {dev_psk}")
             lines.append(f"AllowedIPs = {dev_ip}")
             lines.append("")
 

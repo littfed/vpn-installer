@@ -419,6 +419,7 @@ for u in users:
             devs["device-1"] = {
                 "private_key": u["awg"]["private_key"],
                 "public_key": u["awg"].get("public_key", ""),
+                "preshared_key": u["awg"].get("preshared_key") or base64.b64encode(secrets.token_bytes(32)).decode(),
                 "ip": u["awg"].get("ip") or allocate_awg_ip(users)
             }
     elif "device-1" not in devs:
@@ -426,6 +427,7 @@ for u in users:
         devs["device-1"] = {
             "private_key": k_priv,
             "public_key": k_pub,
+            "preshared_key": base64.b64encode(secrets.token_bytes(32)).decode(),
             "ip": allocate_awg_ip(users)
         }
     if "device-2" not in devs:
@@ -433,8 +435,12 @@ for u in users:
         devs["device-2"] = {
             "private_key": k_priv2,
             "public_key": k_pub2,
+            "preshared_key": base64.b64encode(secrets.token_bytes(32)).decode(),
             "ip": allocate_awg_ip(users)
         }
+    for d in devs.values():
+        if isinstance(d, dict) and not d.get("preshared_key"):
+            d["preshared_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
     u["awg"] = devs["device-1"]
 
 tg_secret = ""
@@ -452,18 +458,22 @@ if not tg_secret:
 
 awg_priv1, awg_pub1 = gen_curve25519()
 awg_ip1 = allocate_awg_ip(users)
+awg_psk1 = base64.b64encode(secrets.token_bytes(32)).decode()
 dev1 = {
     "private_key": awg_priv1,
     "public_key": awg_pub1,
+    "preshared_key": awg_psk1,
     "ip": awg_ip1
 }
 
 temp_user = {"devices": {"device-1": dev1}}
 awg_priv2, awg_pub2 = gen_curve25519()
 awg_ip2 = allocate_awg_ip(users + [temp_user])
+awg_psk2 = base64.b64encode(secrets.token_bytes(32)).decode()
 dev2 = {
     "private_key": awg_priv2,
     "public_key": awg_pub2,
+    "preshared_key": awg_psk2,
     "ip": awg_ip2
 }
 
@@ -797,36 +807,81 @@ else:
 if awg_proto and user_awg and user_awg.get("private_key"):
     awg_port = str(awg_proto.get("port", "48291"))
     awg_pub = awg_proto.get("public_key", "")
+    hpk = awg_proto.get("header_protection_key", "")
+    node_psk = awg_proto.get("preshared_key", "")
+    client_psk = user_awg.get("preshared_key") or node_psk
     jc = awg_proto.get("jc", 5)
-    jmin = awg_proto.get("jmin", 40)
-    jmax = awg_proto.get("jmax", 70)
-    s1 = awg_proto.get("s1", 35)
-    s2 = awg_proto.get("s2", 55)
-    h1 = awg_proto.get("h1", 123456)
-    h2 = awg_proto.get("h2", 234567)
-    h3 = awg_proto.get("h3", 345678)
-    h4 = awg_proto.get("h4", 456789)
+    jmin = awg_proto.get("jmin", 10)
+    jmax = awg_proto.get("jmax", 50)
+    s1 = awg_proto.get("s1", 15)
+    s2 = awg_proto.get("s2", 15)
+    s3 = awg_proto.get("s3", 15)
+    s4 = awg_proto.get("s4", 15)
+    h1 = awg_proto.get("h1", 1)
+    h2 = awg_proto.get("h2", 2)
+    h3 = awg_proto.get("h3", 3)
+    h4 = awg_proto.get("h4", 4)
+    rekey_after = awg_proto.get("rekey_after_time", "100-120")
+    rekey_timeout = awg_proto.get("rekey_timeout", "3-7")
+    reject_after = awg_proto.get("reject_after_time", "150-180")
+    keepalive_timeout = awg_proto.get("keepalive_timeout", "5-15")
+    max_handshakes = awg_proto.get("max_handshake_attempts", "15-20")
+    random_trailers = awg_proto.get("random_trailers", True)
+    disable_cookies = awg_proto.get("disable_cookies", True)
+    i1 = awg_proto.get("i1", "")
     client_priv = user_awg.get("private_key", "")
     client_ip = user_awg.get("ip", "10.8.0.2/32")
-    awg_conf = f"""[Interface]
-PrivateKey = {client_priv}
-Address = {client_ip}
-DNS = 1.1.1.1, 77.88.8.8
-Jc = {jc}
-Jmin = {jmin}
-Jmax = {jmax}
-S1 = {s1}
-S2 = {s2}
-H1 = {h1}
-H2 = {h2}
-H3 = {h3}
-H4 = {h4}
 
-[Peer]
-PublicKey = {awg_pub}
-Endpoint = {server_ip}:{awg_port}
-AllowedIPs = 0.0.0.0/0, ::/0
-PersistentKeepalive = 25"""
+    awg_lines = [
+        "[Interface]",
+        f"PrivateKey = {client_priv}",
+        f"Address = {client_ip}",
+        "DNS = 1.1.1.1, 77.88.8.8",
+    ]
+    if hpk:
+        awg_lines.append(f"HeaderProtectionKey = {hpk}")
+    awg_lines.extend([
+        f"Jc = {jc}",
+        f"Jmin = {jmin}",
+        f"Jmax = {jmax}",
+        f"S1 = {s1}",
+        f"S2 = {s2}",
+        f"S3 = {s3}",
+        f"S4 = {s4}",
+        f"H1 = {h1}",
+        f"H2 = {h2}",
+        f"H3 = {h3}",
+        f"H4 = {h4}",
+    ])
+    if rekey_after:
+        awg_lines.append(f"RekeyAfterTime = {rekey_after}")
+    if rekey_timeout:
+        awg_lines.append(f"RekeyTimeout = {rekey_timeout}")
+    if reject_after:
+        awg_lines.append(f"RejectAfterTime = {reject_after}")
+    if keepalive_timeout:
+        awg_lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
+    if max_handshakes:
+        awg_lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
+    if random_trailers:
+        awg_lines.append("RandomTrailers = on")
+    if disable_cookies:
+        awg_lines.append("DisableCookies = on")
+    if i1:
+        awg_lines.append(f"I1 = {i1}")
+    awg_lines.extend([
+        "",
+        "[Peer]",
+        f"PublicKey = {awg_pub}",
+    ])
+    if client_psk:
+        awg_lines.append(f"PresharedKey = {client_psk}")
+    awg_lines.extend([
+        f"Endpoint = {server_ip}:{awg_port}",
+        "AllowedIPs = 0.0.0.0/0, ::/0",
+        "PersistentKeepalive = 25"
+    ])
+    awg_conf = "\n".join(awg_lines)
 
 out = {
     "name": username,
@@ -1059,10 +1114,12 @@ def allocate_awg_ip_local(users_list, subnet_prefix="10.8"):
 
 priv, pub = gen_curve25519_local()
 ip = allocate_awg_ip_local(users)
+psk = base64.b64encode(secrets.token_bytes(32)).decode()
 
 devices[devicename] = {
     "private_key": priv,
     "public_key": pub,
+    "preshared_key": psk,
     "ip": ip
 }
 

@@ -101,12 +101,18 @@ def check_doctor(vpn_dir=None):
 
     core_containers = ["sing-box-vpn", "amneziawg", "caddy-decoy", "mtproto-proxy"]
     for c in core_containers:
-        if c in running_containers:
-            stat = running_containers[c]
+        matched_name = c
+        if c == "amneziawg":
+            if "amnezia-awg2" in running_containers:
+                matched_name = "amnezia-awg2"
+            elif "amneziawg" in running_containers:
+                matched_name = "amneziawg"
+        if matched_name in running_containers:
+            stat = running_containers[matched_name]
             if "Up" in stat:
-                add_result("Containers", f"Container {c}", "OK", stat)
+                add_result("Containers", f"Container {matched_name}", "OK", stat)
             else:
-                add_result("Containers", f"Container {c}", "FAIL", stat, f"Run: docker compose restart {c.replace('-vpn', '')}")
+                add_result("Containers", f"Container {matched_name}", "FAIL", stat, f"Run: docker compose restart amneziawg")
         else:
             # Check if docker is mocked/running
             add_result("Containers", f"Container {c}", "WARN", "Container not detected in docker ps", f"Run: cd {vpn_dir} && docker compose up -d")
@@ -163,6 +169,18 @@ def check_doctor(vpn_dir=None):
             add_result("AmneziaWG", "Interface awg0", "WARN", f"awg0 IP mismatch: {ip_out}", "Run: /usr/local/bin/vpn user sync")
     else:
         add_result("AmneziaWG", "Interface awg0", "WARN", "awg0 not found in host ip addr (userspace or container)", "Run: docker compose restart amneziawg")
+
+    awg_conf_path = os.path.join(vpn_dir, "awg", "awg0.conf")
+    if os.path.exists(awg_conf_path):
+        try:
+            with open(awg_conf_path, "r", encoding="utf-8") as f:
+                conf_data = f.read()
+            if "HeaderProtectionKey" in conf_data:
+                add_result("AmneziaWG", "Header Protection (AWG 3.1)", "OK", "HeaderProtectionKey configured in awg0.conf")
+            else:
+                add_result("AmneziaWG", "Header Protection (AWG 3.1)", "WARN", "HeaderProtectionKey missing (Legacy AWG)", f"Run: {vpn_dir}/scripts/install.sh --update")
+        except Exception as e:
+            add_result("AmneziaWG", "Header Protection (AWG 3.1)", "WARN", f"Could not read awg0.conf: {e}")
 
     # 6. FIREWALL & IPTABLES
     code, fw_out, _ = run_cmd("iptables -L FORWARD -n -v")

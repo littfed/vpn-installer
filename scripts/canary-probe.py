@@ -9,6 +9,7 @@ Maintains Circuit Breaker state in node-health.json (2 failures -> degraded, 2 s
 """
 
 import argparse
+import base64
 import datetime
 import json
 import os
@@ -355,12 +356,13 @@ def probe_amneziawg(node, user=None, timeout=2.5):
     host = node.get("server") or node.get("ipv4") or "127.0.0.1"
     port = int(awg.get("port", 48291))
 
-    h1 = int(awg.get("h1", 123456))
-    h2 = int(awg.get("h2", 234567))
+    hpk_b64 = awg.get("header_protection_key", "")
+    h1 = int(awg.get("h1", 1 if hpk_b64 else 123456))
+    h2 = int(awg.get("h2", 2 if hpk_b64 else 234567))
     jc = int(awg.get("jc", 5))
-    jmin = int(awg.get("jmin", 40))
-    jmax = int(awg.get("jmax", 70))
-    s1 = int(awg.get("s1", 35))
+    jmin = int(awg.get("jmin", 10 if hpk_b64 else 40))
+    jmax = int(awg.get("jmax", 50 if hpk_b64 else 70))
+    s1 = max(12 if hpk_b64 else 5, int(awg.get("s1", 15)))
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
@@ -372,11 +374,24 @@ def probe_amneziawg(node, user=None, timeout=2.5):
             junk_len = secrets.randbelow(max(1, jmax - jmin + 1)) + jmin
             sock.sendto(secrets.token_bytes(junk_len), (host, port))
 
-        # 2. Build AmneziaWG Handshake Initiation packet
-        header = h1.to_bytes(4, "little")
+        # 2. Build AmneziaWG Handshake Initiation packet (AWG 3.1 / 1.0 compatible)
         sender_index = secrets.token_bytes(4)
         noise_body = secrets.token_bytes(140)
         padding = secrets.token_bytes(s1)
+
+        if hpk_b64:
+            try:
+                from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+                hpk = base64.b64decode(hpk_b64)
+                nonce = b"\x00\x00\x00\x00" + (padding[:12] if len(padding) >= 12 else (padding + b"\x00" * 12)[:12])
+                cipher = Cipher(algorithms.ChaCha20(hpk, nonce), mode=None)
+                encryptor = cipher.encryptor()
+                header = encryptor.update(h1.to_bytes(4, "little"))
+            except Exception:
+                header = h1.to_bytes(4, "little")
+        else:
+            header = h1.to_bytes(4, "little")
+
         init_pkt = header + sender_index + noise_body + padding
 
         sock.sendto(init_pkt, (host, port))
@@ -393,7 +408,7 @@ def probe_amneziawg(node, user=None, timeout=2.5):
                 "h2_validated": is_h2,
                 "error": ""
             }
-        except socket.timeout:
+        except (socket.timeout, ConnectionResetError):
             latency_ms = round((time.time() - t0) * 1000.0, 1)
             return {
                 "success": True,

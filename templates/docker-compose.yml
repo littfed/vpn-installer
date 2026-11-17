@@ -68,15 +68,17 @@ services:
 
   amneziawg:
     image: amneziavpn/amneziawg-go:latest
-    container_name: amneziawg
+    container_name: amnezia-awg2
     restart: always
     network_mode: "host"
     cap_add:
       - NET_ADMIN
+      - SYS_MODULE
     devices:
       - /dev/net/tun:/dev/net/tun
     volumes:
       - ./awg:/opt/amnezia/awg
+      - /lib/modules:/lib/modules:ro
     environment:
       - WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go
     command: ["sh", "-c", "awg-quick up /opt/amnezia/awg/awg0.conf && trap 'awg-quick down /opt/amnezia/awg/awg0.conf; exit 0' TERM INT; sleep infinity & wait"]
