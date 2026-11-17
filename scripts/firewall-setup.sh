@@ -117,6 +117,7 @@ setup_firewall() {
         ufw allow 8443/udp 2>/dev/null || true
         ufw allow 48291/udp 2>/dev/null || true
         ufw allow 20000:30000/udp 2>/dev/null || true
+        ufw allow from 172.16.0.0/12 to any port 3000 proto tcp 2>/dev/null || true
 
         # Enable UFW non-interactively if inactive
         ufw --force enable 2>/dev/null || true

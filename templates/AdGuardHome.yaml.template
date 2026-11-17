@@ -1,7 +1,18 @@
 # AdGuard Home Configuration Template for vpn-installer
-bind_host: 127.0.0.1
+schema_version: 34
+bind_host: 0.0.0.0
 bind_port: 3000
 beta_bind_port: 0
+
+http:
+  address: 0.0.0.0:3000
+  doh:
+    insecure_enabled: true
+    routes:
+      - GET /dns-query
+      - POST /dns-query
+      - GET /dns-query/{ClientID}
+      - POST /dns-query/{ClientID}
 
 users:
   - name: admin
@@ -11,7 +22,6 @@ dns:
   bind_hosts:
     - 127.0.0.1
     - 10.8.0.1
-    - 10.16.0.1
   port: 53
 
   ratelimit: 300

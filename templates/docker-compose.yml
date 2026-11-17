@@ -36,6 +36,8 @@ services:
     image: caddy:alpine
     container_name: caddy-decoy
     restart: always
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "80:80"
       - "127.0.0.1:8443:8443"
