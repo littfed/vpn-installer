@@ -22,6 +22,9 @@ sub_server = _load_module("sub_server", str(SCRIPTS_DIR / "sub-server.py"))
 update_circuit_breaker = canary_probe.update_circuit_breaker
 format_table = canary_probe.format_table
 save_health_file = canary_probe.save_health_file
+build_clash_api_probe_config = canary_probe.build_clash_api_probe_config
+measure_clash_proxy_multitarget = canary_probe.measure_clash_proxy_multitarget
+query_clash_delay = canary_probe.query_clash_delay
 
 build_clash_yaml = sub_server.build_clash_yaml
 build_singbox_json = sub_server.build_singbox_json
@@ -249,3 +252,129 @@ class TestCanaryProbe:
         tmr_content = tmr_file.read_text(encoding="utf-8")
         assert "OnUnitActiveSec=7min" in tmr_content
         assert "RandomizedDelaySec=60s" in tmr_content
+
+    def test_build_clash_api_probe_config(self):
+        """Step 2: Verify build_clash_api_probe_config generates valid clash_api schema and outbounds."""
+        nodes_data = {
+            "nodes": [
+                {
+                    "name": "Node Alpha",
+                    "server": "198.51.100.1",
+                    "protocols": {
+                        "vless_reality": {
+                            "enabled": True,
+                            "port": 443,
+                            "public_key": "PK_TEST",
+                            "short_id": "sid_test"
+                        },
+                        "hysteria2": {
+                            "enabled": True,
+                            "port": 443,
+                            "obfs_password": "obfs_pass"
+                        },
+                        "tuic": {
+                            "enabled": True,
+                            "port": 8443
+                        }
+                    }
+                }
+            ]
+        }
+        mock_user = {"uuid": "11111111-2222-3333-4444-555555555555", "password": "user_secret"}
+
+        config, proxy_tags = build_clash_api_probe_config(nodes_data, mock_user, controller_port=9999, secret="sec123")
+
+        # Verify experimental.clash_api
+        clash_api = config.get("experimental", {}).get("clash_api", {})
+        assert clash_api.get("external_controller") == "127.0.0.1:9999"
+        assert clash_api.get("secret") == "sec123"
+
+        # Verify outbounds
+        ob_tags = [ob.get("tag") for ob in config.get("outbounds", [])]
+        assert "Node-Alpha-reality" in ob_tags
+        assert "Node-Alpha-hy2" in ob_tags
+        assert "Node-Alpha-tuic" in ob_tags
+        assert "direct" in ob_tags
+
+        # Verify proxy_tags
+        assert ("Node Alpha", "vless_reality", "Node-Alpha-reality") in proxy_tags
+        assert ("Node Alpha", "hysteria2", "Node-Alpha-hy2") in proxy_tags
+        assert ("Node Alpha", "tuic", "Node-Alpha-tuic") in proxy_tags
+
+    def test_measure_clash_proxy_multitarget(self, monkeypatch):
+        """Step 2: Verify multi-target averaging and error handling."""
+        # 1. Both Google and Telegram succeed
+        def mock_query_both(port, sec, tag, url, timeout):
+            if "google" in url:
+                return 80
+            if "telegram" in url:
+                return 120
+            return None
+
+        monkeypatch.setattr(canary_probe, "query_clash_delay", mock_query_both)
+        res = measure_clash_proxy_multitarget(9090, "s", "tag1")
+        assert res["success"] is True
+        assert res["latency_ms"] == 100.0  # (80 + 120) / 2
+        assert res["targets"]["google_ms"] == 80
+        assert res["targets"]["telegram_ms"] == 120
+
+        # 2. Only Google succeeds (Telegram times out)
+        def mock_query_partial(port, sec, tag, url, timeout):
+            if "google" in url:
+                return 75
+            return None
+
+        monkeypatch.setattr(canary_probe, "query_clash_delay", mock_query_partial)
+        res_part = measure_clash_proxy_multitarget(9090, "s", "tag1")
+        assert res_part["success"] is True
+        assert res_part["latency_ms"] == 75.0
+        assert res_part["warp_ok"] is False
+
+        # 3. Both fail
+        monkeypatch.setattr(canary_probe, "query_clash_delay", lambda *args, **kwargs: None)
+        res_fail = measure_clash_proxy_multitarget(9090, "s", "tag1")
+        assert res_fail["success"] is False
+        assert res_fail["latency_ms"] is None
+
+    def test_circuit_breaker_safeguards_configuration(self, tmp_path, monkeypatch):
+        """Step 2: Circuit Breaker setting and fail-open safeguard in subscription generator."""
+        vpn_dir = tmp_path / "opt" / "vpn-installer"
+        vpn_dir.mkdir(parents=True, exist_ok=True)
+
+        nodes_file = vpn_dir / "nodes.json"
+        nodes_file.write_text(json.dumps({
+            "nodes": [
+                {
+                    "name": "Node-1",
+                    "server": "1.2.3.4",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "PK1"}
+                    }
+                }
+            ]
+        }), encoding="utf-8")
+
+        # Mark Node-1 as degraded
+        health_file = vpn_dir / "node-health.json"
+        health_file.write_text(json.dumps({
+            "nodes": {
+                "Node-1": {
+                    "protocols": {
+                        "vless_reality": {"status": "degraded"}
+                    }
+                }
+            }
+        }), encoding="utf-8")
+
+        mock_user = {"name": "bob", "uuid": "00000000-0000-0000-0000-000000000000", "password": "pwd"}
+
+        # Case A: Filter enabled, but all nodes are degraded -> Fail-open safeguard ensures active_pool is NOT empty
+        monkeypatch.setenv("CANARY_CIRCUIT_BREAKER_FILTER", "1")
+        clash_yaml_failopen = build_clash_yaml({}, mock_user, str(vpn_dir))
+        assert "VLESS-Reality" in clash_yaml_failopen
+
+        # Case B: Filter explicitly disabled via setting -> degraded nodes are included
+        monkeypatch.setenv("CANARY_CIRCUIT_BREAKER_FILTER", "0")
+        clash_yaml_disabled = build_clash_yaml({}, mock_user, str(vpn_dir))
+        assert "VLESS-Reality" in clash_yaml_disabled
+

@@ -178,8 +178,12 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
 
     proxies_yaml = "\n\n".join(proxies_list)
 
-    # Active pool excludes degraded/offline if any healthy node exists
-    active_pool = healthy_names if healthy_names else proxy_names
+    # Active pool excludes degraded/offline if filtering enabled and healthy node exists (fail-open)
+    cb_filter_enabled = os.getenv("CANARY_CIRCUIT_BREAKER_FILTER", str(manifest.get("canary", {}).get("circuit_breaker_filter", "true"))).lower() in ("1", "true", "yes")
+    if cb_filter_enabled:
+        active_pool = healthy_names if healthy_names else proxy_names
+    else:
+        active_pool = proxy_names
     fallback_pool = healthy_names + degraded_names if healthy_names else proxy_names
 
     auto_entries = "\n".join([f'      - "{p}"' for p in active_pool])
@@ -339,7 +343,8 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             })
 
     if len(proxy_tags) > 1:
-        active_tags = healthy_tags if healthy_tags else proxy_tags
+        cb_filter_enabled = os.getenv("CANARY_CIRCUIT_BREAKER_FILTER", str(manifest.get("canary", {}).get("circuit_breaker_filter", "true"))).lower() in ("1", "true", "yes")
+        active_tags = (healthy_tags if healthy_tags else proxy_tags) if cb_filter_enabled else proxy_tags
         selector_tags = healthy_tags + degraded_tags if healthy_tags else proxy_tags
         outbounds.append({
             "type": "urltest",

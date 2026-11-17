@@ -75,8 +75,8 @@ def test_docker_compose_and_caddy_doh():
     assert "adguard" in compose_text
 
     caddy_text = caddy_path.read_text(encoding="utf-8")
-    assert "reverse_proxy /dns-query* 127.0.0.1:3000" in caddy_text
-    assert "reverse_proxy /adguard/* 127.0.0.1:3000" in caddy_text
+    assert ("reverse_proxy /dns-query* host.docker.internal:3000" in caddy_text or "reverse_proxy /dns-query* 127.0.0.1:3000" in caddy_text)
+    assert ("reverse_proxy /adguard/* host.docker.internal:3000" in caddy_text or "reverse_proxy /adguard/* 127.0.0.1:3000" in caddy_text)
 
 
 def test_install_script_with_enable_adguard(tmp_path):

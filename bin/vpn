@@ -51,6 +51,7 @@ Available Commands:
   doctor [--json]          Run deep node health diagnostics and validation audit
   adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
+  test remote [args]       Run synthetic E2E latency test via Clash API (Multi-Target)
   probe [args]             Run Canary Probe synthetic audit from Russia against nodes
   node <action> [args]     Fleet node management (list, add, remove, test)
   uninstall [--force]      Uninstall node containers, firewall rules, and CLI
@@ -2354,6 +2355,14 @@ main() {
             ;;
         test-leak)
             cmd_test_leak "$@"
+            ;;
+        test)
+            if [[ "$1" == "remote" ]]; then
+                shift
+                cmd_probe --mode remote "$@"
+            else
+                cmd_probe "$@"
+            fi
             ;;
         probe)
             cmd_probe "$@"
