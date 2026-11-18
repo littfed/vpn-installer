@@ -613,7 +613,7 @@ def generate_qr_svg(text):
             return '<div style="padding: 24px; color: #94a3b8; font-size: 13px; text-align: center;">QR scanner: copy URI directly to clipboard</div>'
 
 
-def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device=None, return_meta=False):
+def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device=None, return_meta=False, clean_for_amnezia=False):
     nodes = get_nodes(manifest, vpn_dir)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
@@ -708,22 +708,23 @@ def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device
         f"H3 = {h3}",
         f"H4 = {h4}",
     ])
-    if rekey_after:
-        lines.append(f"RekeyAfterTime = {rekey_after}")
-    if rekey_timeout:
-        lines.append(f"RekeyTimeout = {rekey_timeout}")
-    if reject_after:
-        lines.append(f"RejectAfterTime = {reject_after}")
-    if keepalive_timeout:
-        lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
-    if max_handshakes:
-        lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
-    if random_trailers:
-        lines.append("RandomTrailers = on")
-    if disable_cookies:
-        lines.append("DisableCookies = on")
-    if i1:
-        lines.append(f"I1 = {i1}")
+    if not clean_for_amnezia:
+        if rekey_after:
+            lines.append(f"RekeyAfterTime = {rekey_after}")
+        if rekey_timeout:
+            lines.append(f"RekeyTimeout = {rekey_timeout}")
+        if reject_after:
+            lines.append(f"RejectAfterTime = {reject_after}")
+        if keepalive_timeout:
+            lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
+        if max_handshakes:
+            lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
+        if random_trailers:
+            lines.append("RandomTrailers = on")
+        if disable_cookies:
+            lines.append("DisableCookies = on")
+        if i1:
+            lines.append(f"I1 = {i1}")
 
     lines.extend([
         "",
@@ -809,107 +810,120 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
     client_pub = dev.get("public_key", "")
     client_ip = dev.get("ip", "10.8.0.2/32").split("/")[0]
 
-    containers = []
-    primary_host = "127.0.0.1"
+    # Select target node: Amnezia server profiles are per-server (1 container per profile)
+    selected_node = None
+    if target_node:
+        for n in awg_nodes:
+            if n.get("name", "").lower() == target_node.lower():
+                selected_node = n
+                break
 
-    for node in awg_nodes:
-        if target_node and node.get("name", "").lower() != target_node.lower():
-            continue
-        awg_proto = node.get("protocols", {}).get("amneziawg", {})
-        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
-        if not containers:
-            primary_host = host
-        port = str(awg_proto.get("port", 48291))
-        pub = awg_proto.get("public_key", "")
-        hpk = awg_proto.get("header_protection_key", "")
-        node_psk = awg_proto.get("preshared_key", "")
-        client_psk = dev.get("preshared_key") or node_psk
-        jc = str(awg_proto.get("jc", 5))
-        jmin = str(awg_proto.get("jmin", 10))
-        jmax = str(awg_proto.get("jmax", 50))
-        s1 = str(awg_proto.get("s1", 15))
-        s2 = str(awg_proto.get("s2", 15))
-        s3 = str(awg_proto.get("s3", 15))
-        s4 = str(awg_proto.get("s4", 15))
-        h1 = str(awg_proto.get("h1", 1))
-        h2 = str(awg_proto.get("h2", 2))
-        h3 = str(awg_proto.get("h3", 3))
-        h4 = str(awg_proto.get("h4", 4))
-        i1 = str(awg_proto.get("i1", "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>"))
+    if not selected_node:
+        health_data = load_node_health(vpn_dir)
+        nodes_health = health_data.get("nodes", {})
+        for n in awg_nodes:
+            n_name = n.get("name", "")
+            nh = nodes_health.get(n_name, {}).get("protocols", {})
+            awg_status = nh.get("amneziawg", {}).get("status", "healthy")
+            if awg_status == "healthy":
+                selected_node = n
+                break
+        if not selected_node and awg_nodes:
+            selected_node = awg_nodes[0]
 
-        awg_dict = {
-            "H1": h1,
-            "H2": h2,
-            "H3": h3,
-            "H4": h4,
-            "Jc": jc,
-            "Jmax": jmax,
-            "Jmin": jmin,
-            "S1": s1,
-            "S2": s2,
-            "S3": s3,
-            "S4": s4,
-            "client_ip": client_ip,
-            "client_priv_key": client_priv,
-            "client_pub_key": client_pub,
-            "hostName": host,
-            "port": port,
-            "server_pub_key": pub
-        }
-        if hpk:
-            awg_dict["HeaderProtectionKey"] = hpk
-        if client_psk:
-            awg_dict["PresharedKey"] = client_psk
-        if i1:
-            awg_dict["I1"] = i1
+    node_name = selected_node.get("name", "Node") if selected_node else "Node"
+    awg_proto = selected_node.get("protocols", {}).get("amneziawg", {}) if selected_node else {}
+    host = selected_node.get("ip") or selected_node.get("server") or selected_node.get("domain") or selected_node.get("ipv4") or "127.0.0.1" if selected_node else "127.0.0.1"
+    port = str(awg_proto.get("port", 48291))
+    pub = awg_proto.get("public_key", "")
+    hpk = awg_proto.get("header_protection_key", "")
+    node_psk = awg_proto.get("preshared_key", "")
+    client_psk = dev.get("preshared_key") or node_psk
+    jc = str(awg_proto.get("jc", 5))
+    jmin = str(awg_proto.get("jmin", 10))
+    jmax = str(awg_proto.get("jmax", 50))
+    s1 = str(awg_proto.get("s1", 15))
+    s2 = str(awg_proto.get("s2", 15))
+    s3 = str(awg_proto.get("s3", 15))
+    s4 = str(awg_proto.get("s4", 15))
+    h1 = str(awg_proto.get("h1", 1))
+    h2 = str(awg_proto.get("h2", 2))
+    h3 = str(awg_proto.get("h3", 3))
+    h4 = str(awg_proto.get("h4", 4))
 
-        # Build raw AWG config for last_config (required by Amnezia client to avoid ErrorCode: 101)
-        conf_text = build_awg_conf(manifest, user, vpn_dir, target_node=node.get("name"), target_device=dev_name)
-        last_config_payload = {
-            "config": conf_text,
-            "client_ip": client_ip,
-            "client_priv_key": client_priv,
-            "client_pub_key": client_pub,
-            "server_pub_key": pub,
-            "hostName": host,
-            "port": port,
-            "H1": h1,
-            "H2": h2,
-            "H3": h3,
-            "H4": h4,
-            "Jc": jc,
-            "Jmax": jmax,
-            "Jmin": jmin,
-            "S1": s1,
-            "S2": s2,
-            "S3": s3,
-            "S4": s4,
-        }
-        if hpk:
-            last_config_payload["HeaderProtectionKey"] = hpk
-        if client_psk:
-            last_config_payload["PresharedKey"] = client_psk
-        if i1:
-            last_config_payload["I1"] = i1
+    awg_dict = {
+        "H1": h1,
+        "H2": h2,
+        "H3": h3,
+        "H4": h4,
+        "Jc": jc,
+        "Jmax": jmax,
+        "Jmin": jmin,
+        "S1": s1,
+        "S2": s2,
+        "S3": s3,
+        "S4": s4,
+        "client_ip": client_ip,
+        "client_priv_key": client_priv,
+        "client_pub_key": client_pub,
+        "hostName": host,
+        "port": port,
+        "server_pub_key": pub,
+        "isThirdPartyConfig": True,
+        "transport_proto": "udp"
+    }
+    if hpk:
+        awg_dict["HeaderProtectionKey"] = hpk
+    if client_psk:
+        awg_dict["PresharedKey"] = client_psk
 
-        awg_dict["last_config"] = json.dumps(last_config_payload)
+    # Build clean AWG config for last_config (clean standard AWG directives only)
+    conf_text = build_awg_conf(manifest, user, vpn_dir, target_node=node_name, target_device=dev_name, clean_for_amnezia=True)
+    last_config_payload = {
+        "config": conf_text,
+        "client_ip": client_ip,
+        "client_priv_key": client_priv,
+        "client_pub_key": client_pub,
+        "server_pub_key": pub,
+        "hostName": host,
+        "port": port,
+        "H1": h1,
+        "H2": h2,
+        "H3": h3,
+        "H4": h4,
+        "Jc": jc,
+        "Jmax": jmax,
+        "Jmin": jmin,
+        "S1": s1,
+        "S2": s2,
+        "S3": s3,
+        "S4": s4,
+        "isThirdPartyConfig": True
+    }
+    if hpk:
+        last_config_payload["HeaderProtectionKey"] = hpk
+    if client_psk:
+        last_config_payload["PresharedKey"] = client_psk
 
-        containers.append({
-            "awg": awg_dict,
-            "awg2": awg_dict,
-            "container": "amnezia-awg"
-        })
+    awg_dict["last_config"] = json.dumps(last_config_payload)
+
+    containers = [{
+        "awg": awg_dict,
+        "awg2": awg_dict,
+        "container": "amnezia-awg"
+    }]
 
     adg_en = manifest.get("adguard", {}).get("enabled", False)
     dns1_val = "10.8.0.1" if adg_en else "1.1.1.1"
 
+    node_desc = f" ({node_name})" if len(awg_nodes) > 1 else ""
     cfg = {
         "containers": containers,
         "defaultContainer": "amnezia-awg",
-        "description": f"VPN - {user.get('name', 'user')} ({dev_name})",
+        "description": f"VPN{node_desc} - {user.get('name', 'user')} ({dev_name})",
         "dns1": dns1_val,
         "dns2": "77.88.8.8",
-        "hostName": primary_host
+        "hostName": host
     }
     raw_json = json.dumps(cfg, indent=2, ensure_ascii=False).encode("utf-8")
     b64_payload = qcompress_amnezia(raw_json)

@@ -54,15 +54,24 @@ def test_build_amnezia_config_last_config_structure():
     assert c0["container"] == "amnezia-awg"
     assert "awg" in c0
     assert "last_config" in c0["awg"]
+    assert c0["awg"].get("isThirdPartyConfig") is True
+    assert c0["awg2"].get("isThirdPartyConfig") is True
 
     # Validate last_config payload
     last_cfg = json.loads(c0["awg"]["last_config"])
     assert "config" in last_cfg
+    assert last_cfg.get("isThirdPartyConfig") is True
     conf_text = last_cfg["config"]
     assert "[Interface]" in conf_text
     assert "HeaderProtectionKey = HPK_TEST_KEY_BASE64_32BYTES_LEN==" in conf_text
     assert "[Peer]" in conf_text
     assert "Endpoint = 198.51.100.1:48291" in conf_text
+
+    # Validate that directives triggering ErrorCode 1000 are not in last_config INI
+    assert "RekeyAfterTime" not in conf_text
+    assert "RandomTrailers" not in conf_text
+    assert "DisableCookies" not in conf_text
+    assert "I1 =" not in conf_text
 
     # Validate vpn:// encoding format (Qt qCompress + Base64URL without padding to prevent ErrorCode: 900)
     assert vpn_uri.startswith("vpn://AAA")

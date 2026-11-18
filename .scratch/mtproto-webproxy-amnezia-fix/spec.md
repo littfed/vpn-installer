@@ -103,3 +103,17 @@
   - Сохранена возможность инспекции сырого JSON через `?format=amnezia&json=1`.
   - Выполнена верификация на флоте и сквозное покрытие тестами.
 
+
+---
+
+### 6. Устранение Amnezia ErrorCode: 1000 (VPN connection error / config format error)
+- **Причина:**
+  1. Нестандартные параметры ядра AWG 3.1 в `last_config["config"]` (`RekeyAfterTime = 100-120`, `RandomTrailers = on`, `DisableCookies = on`, `I1 = <r 2><b ...>`) отбрасывались встроенным INI-парсером официального клиента Amnezia (`VPN config format error`), что на Android и Desktop приводило к сбою `ErrorCode: 1000`.
+  2. Наличие дубликатов контейнеров `"container": "amnezia-awg"` внутри одного серверного профиля (`QMap<DockerContainer, ContainerConfig>` в клиенте перезаписывал ноды, вызывая несоответствие `hostName` и endpoint).
+  3. Отсутствие обязательного флага `"isThirdPartyConfig": true`, из-за чего клиент трактовал сторонний профиль как сервер под управлением Amnezia с запросом Docker/SSH учетных данных.
+- **Решение:**
+  - Параметр `clean_for_amnezia=True` в `build_awg_conf`: генерация чистого стандартного AmneziaWG INI-конфига для клиента (только `PrivateKey`, `Address`, `DNS`, `HeaderProtectionKey`, `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4` в `[Interface]` и `PublicKey`, `PresharedKey`, `Endpoint`, `AllowedIPs`, `PersistentKeepalive` в `[Peer]`).
+  - Выбор единой здоровой ноды в `build_amnezia_config()` с ровно 1 контейнером `amnezia-awg` на серверный профиль (для подключения к конкретным нодам в веб-портале есть выделенные ссылки `?node=...`).
+  - Установка флага `"isThirdPartyConfig": True` и `"transport_proto": "udp"` в `awg`, `awg2` и `last_config_payload`.
+  - Все юнит- и интеграционные тесты обновлены и успешно пройдены.
+  - Развёрнуто на `ru_master`, `exit_node`, `exit_node_2`, `exit_node_3`, проверено на живом сервере.

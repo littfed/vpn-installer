@@ -309,8 +309,14 @@ def test_sub_server_endpoints_and_web_portal(installed_env):
             decompressed = sub_server.quncompress_amnezia(file_body)
             amnezia_data = json.loads(decompressed.decode("utf-8"))
             assert "containers" in amnezia_data
+            assert len(amnezia_data["containers"]) == 1
+            awg_c = amnezia_data["containers"][0]["awg"]
+            assert awg_c.get("isThirdPartyConfig") is True
             assert amnezia_data["defaultContainer"] == "amnezia-awg"
             assert resp.headers.get("X-Amnezia-Vpn-Uri", "").startswith("vpn://AAA")
+            # Verify clean last_config for official client
+            assert "RekeyAfterTime" not in awg_c.get("last_config", "")
+            assert "RandomTrailers" not in awg_c.get("last_config", "")
 
         # 4b. Test ?format=amnezia&json=1 (JSON inspection)
         req_json = urllib.request.Request(f"{base_sub}?format=amnezia&json=1")
@@ -319,6 +325,8 @@ def test_sub_server_endpoints_and_web_portal(installed_env):
             assert resp_json.headers.get("Content-Type") == "application/json; charset=utf-8"
             json_data = json.loads(resp_json.read().decode("utf-8"))
             assert json_data["defaultContainer"] == "amnezia-awg"
+            assert len(json_data["containers"]) == 1
+            assert json_data["containers"][0]["awg"].get("isThirdPartyConfig") is True
 
         # 5. Test ?format=amnezia-uri
         req = urllib.request.Request(f"{base_sub}?format=amnezia-uri")
