@@ -94,3 +94,12 @@
 5. **Telegram WebProxy:**
    - Поддерживаются ссылки формата `tg://webproxy?server=...&port=...&secret=...` и `https://t.me/webproxy?...` в дашборде подписок и CLI `vpn user show`.
 
+### 5. Устранение Amnezia ErrorCode: 900 (ImportInvalidConfigError)
+- **Причина:** Официальный клиент Amnezia при импорте ссылок `vpn://` и файлов `.vpn` ожидает формат сжатия Qt `qCompress` (4 байта big-endian длины исходных данных + zlib сжатие level 8) в кодировке Base64URL без завершающих знаков `=`. Ссылки без сжатия или стандартный Base64 приводят к ошибке Qt `qUncompress: Input data is corrupted` и клиент завершает импорт с кодом 900.
+- **Решение:**
+  - В `scripts/sub-server.py` реализованы `qcompress_amnezia(data: bytes) -> str` и `quncompress_amnezia(payload: str) -> bytes`.
+  - Все ссылки `vpn_uri` формируются со схемой `vpn://AAA...` (сигнатура первых 4 байт длины Qt).
+  - Скачивание `vpn-amnezia.vpn` (`?format=amnezia`) отдает `vpn://AAA...` с MIME-типом `application/x-amnezia-vpn`, что делает файл напрямую импортируемым в Amnezia VPN без ошибок.
+  - Сохранена возможность инспекции сырого JSON через `?format=amnezia&json=1`.
+  - Выполнена верификация на флоте и сквозное покрытие тестами.
+

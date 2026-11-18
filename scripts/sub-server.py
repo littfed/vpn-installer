@@ -19,6 +19,8 @@ import hashlib
 import io
 import zipfile
 import html
+import struct
+import zlib
 from http import HTTPStatus
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode
@@ -766,6 +768,30 @@ def build_awg_zip(manifest, user, vpn_dir=None):
     return buf.getvalue()
 
 
+def qcompress_amnezia(data: bytes) -> str:
+    """Qt qCompress format: 4-byte big-endian uint32 uncompressed size + zlib (level 8) encoded in Base64URL without padding."""
+    header = struct.pack(">I", len(data))
+    comp = header + zlib.compress(data, 8)
+    return base64.urlsafe_b64encode(comp).decode("utf-8").rstrip("=")
+
+
+def quncompress_amnezia(payload: str) -> bytes:
+    """Decompresses Qt qCompress Base64URL string (with or without 'vpn://' prefix)."""
+    s = payload.strip()
+    if s.startswith("vpn://"):
+        s = s[6:]
+    s = s.strip()
+    pad = (4 - len(s) % 4) % 4
+    raw_data = base64.urlsafe_b64decode(s + ("=" * pad))
+    if len(raw_data) < 4:
+        raise ValueError("Invalid Amnezia payload: shorter than 4 bytes")
+    uncompressed_size = struct.unpack(">I", raw_data[:4])[0]
+    decompressed = zlib.decompress(raw_data[4:])
+    if len(decompressed) != uncompressed_size:
+        raise ValueError(f"Decompressed size mismatch: got {len(decompressed)}, expected {uncompressed_size}")
+    return decompressed
+
+
 def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_device=None):
     nodes = get_nodes(manifest, vpn_dir)
     awg_nodes = [n for n in nodes if n.get("protocols", {}).get("amneziawg", {}).get("enabled", True)]
@@ -885,8 +911,9 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
         "dns2": "77.88.8.8",
         "hostName": primary_host
     }
-    raw_json = json.dumps(cfg, indent=2, ensure_ascii=False)
-    vpn_uri = "vpn://" + base64.b64encode(raw_json.encode("utf-8")).decode("utf-8")
+    raw_json = json.dumps(cfg, indent=2, ensure_ascii=False).encode("utf-8")
+    b64_payload = qcompress_amnezia(raw_json)
+    vpn_uri = f"vpn://{b64_payload}"
     return cfg, vpn_uri
 
 
@@ -1568,9 +1595,15 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             target_node = query.get("node", [None])[0]
             target_device = query.get("device", [None])[0]
             cfg_obj, vpn_uri = build_amnezia_config(manifest_data, target_user, vpn_dir, target_node, target_device)
-            payload = json.dumps(cfg_obj, indent=2, ensure_ascii=False).encode("utf-8")
-            content_type = "application/json; charset=utf-8"
-            filename = "vpn-amnezia.vpn"
+            want_json = query.get("json", [None])[0] == "1" or query.get("raw", [None])[0] == "1"
+            if want_json:
+                payload = json.dumps(cfg_obj, indent=2, ensure_ascii=False).encode("utf-8")
+                content_type = "application/json; charset=utf-8"
+                filename = "vpn-amnezia.json"
+            else:
+                payload = (vpn_uri + "\n").encode("utf-8")
+                content_type = "application/x-amnezia-vpn; charset=utf-8"
+                filename = "vpn-amnezia.vpn"
             is_attachment = True
             extra_headers.append(("X-Amnezia-Vpn-Uri", vpn_uri))
         elif selected_format == "amnezia-uri":

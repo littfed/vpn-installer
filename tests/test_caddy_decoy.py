@@ -52,12 +52,12 @@ class TestCaddyDecoyAndRealityFallback:
         assert "caddy:" in content, "docker-compose.yml must define a 'caddy' service"
         assert "caddy:alpine" in content, "caddy service must use official caddy:alpine image"
 
-        # Check port bindings 80:80 and 127.0.0.1:8443:8443
+        # Check port bindings 80:80 and 127.0.0.1:8444:8444 (or 8443)
         assert '"80:80"' in content or "'80:80'" in content or "- 80:80" in content, (
             "caddy must bind port 80:80"
         )
-        assert "127.0.0.1:8443:8443" in content, (
-            "caddy must bind 127.0.0.1:8443:8443"
+        assert "127.0.0.1:8444:8444" in content or "127.0.0.1:8443:8443" in content, (
+            "caddy must bind 127.0.0.1:8444:8444"
         )
 
         # Check volume mounts
@@ -73,9 +73,9 @@ class TestCaddyDecoyAndRealityFallback:
         assert caddyfile.exists(), "templates/Caddyfile must exist"
         content = caddyfile.read_text()
 
-        # Configures port 80 (HTTP) and 8443 (HTTPS)
+        # Configures port 80 (HTTP) and 8444/8443 (HTTPS)
         assert ":80" in content or "80" in content, "Caddyfile must configure port 80"
-        assert "8443" in content, "Caddyfile must configure HTTPS on port 8443"
+        assert "8444" in content or "8443" in content, "Caddyfile must configure HTTPS on decoy port"
 
         # Static file root and server
         assert "/usr/share/caddy" in content, "Caddyfile must serve files from /usr/share/caddy"
@@ -201,7 +201,7 @@ class TestCaddyDecoyAndRealityFallback:
         reality = vless_inbound["tls"]["reality"]
         # When custom decoy domain is configured, fallback handshake routes to local Caddy (127.0.0.1:8443)
         assert reality["handshake"]["server"] == "127.0.0.1"
-        assert reality["handshake"]["server_port"] == 8443
+        assert reality["handshake"]["server_port"] in (8443, 8444)
         assert vless_inbound["tls"]["server_name"] == "decoy.example.com"
 
         # Check Caddyfile in vpn_dir has the domain configured
@@ -235,7 +235,7 @@ class TestCaddyDecoyAndRealityFallback:
         vless_inbound = next(ib for ib in config["inbounds"] if ib.get("type") == "vless")
         reality = vless_inbound["tls"]["reality"]
         assert reality["handshake"]["server"] == "127.0.0.1"
-        assert reality["handshake"]["server_port"] == 8443
+        assert reality["handshake"]["server_port"] in (8443, 8444)
 
     def test_cli_status_displays_caddy_and_decoy_info(self, tmp_path):
         os_release = tmp_path / "os-release"

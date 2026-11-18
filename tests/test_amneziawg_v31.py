@@ -130,10 +130,10 @@ def test_build_amnezia_config_awg2_schema():
     assert "[Peer]" in last_cfg["config"]
     assert "HeaderProtectionKey = HPK_TEST_KEY_BASE64_32BYTES_LEN==" in last_cfg["config"]
 
-    # 3. vpn:// URI should decode cleanly
-    assert vpn_uri.startswith("vpn://")
-    b64_payload = vpn_uri.replace("vpn://", "")
-    decoded_json = json.loads(base64.b64decode(b64_payload).decode("utf-8"))
+    # 3. vpn:// URI should decode cleanly via Qt qUncompress format
+    assert vpn_uri.startswith("vpn://AAA")
+    decoded_raw = sub_server.quncompress_amnezia(vpn_uri)
+    decoded_json = json.loads(decoded_raw.decode("utf-8"))
     assert decoded_json["defaultContainer"] == "amnezia-awg"
 
 

@@ -64,6 +64,19 @@ def test_build_amnezia_config_last_config_structure():
     assert "[Peer]" in conf_text
     assert "Endpoint = 198.51.100.1:48291" in conf_text
 
+    # Validate vpn:// encoding format (Qt qCompress + Base64URL without padding to prevent ErrorCode: 900)
+    assert vpn_uri.startswith("vpn://AAA")
+    decompressed_bytes = sub_server.quncompress_amnezia(vpn_uri)
+    parsed_json = json.loads(decompressed_bytes.decode("utf-8"))
+    assert parsed_json["defaultContainer"] == "amnezia-awg"
+    assert len(parsed_json["containers"]) == 1
+
+    # Validate Qt length header
+    pad = (4 - len(vpn_uri.replace("vpn://", "")) % 4) % 4
+    raw_b64_bytes = base64.urlsafe_b64decode(vpn_uri.replace("vpn://", "") + ("=" * pad))
+    uncompressed_len = int.from_bytes(raw_b64_bytes[:4], byteorder="big")
+    assert uncompressed_len == len(decompressed_bytes)
+
 
 def test_multi_node_mtproto_and_webproxy_distinct_secrets(tmp_path):
     manifest = {
