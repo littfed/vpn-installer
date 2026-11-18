@@ -9,7 +9,7 @@ BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
 SINGBOX_IMAGE="${SINGBOX_IMAGE:-ghcr.io/sagernet/sing-box:latest}"
 MTG_IMAGE="${MTG_IMAGE:-nineseconds/mtg:2}"
-MTPROTO_DOMAIN="${MTPROTO_DOMAIN:-www.cloudflare.com}"
+MTPROTO_DOMAIN="${MTPROTO_DOMAIN:-gateway.icloud.com}"
 
 SKIP_ROOT_CHECK="${SKIP_ROOT_CHECK:-0}"
 FORCE_NON_ROOT="${FORCE_NON_ROOT:-0}"
@@ -350,7 +350,7 @@ try:
         m["protocols"]["vless_reality"]["sni"] = d
         m["protocols"]["vless_reality"]["handshake"] = {
             "server": "127.0.0.1",
-            "server_port": 8443
+            "server_port": 8444
         }
     with open(mf, "w", encoding="utf-8") as f:
         json.dump(m, f, indent=2)
@@ -729,7 +729,7 @@ except Exception:
     if [[ -n "$vpn_domain" ]]; then
         sni="$vpn_domain"
         handshake_server="127.0.0.1"
-        handshake_port=8443
+        handshake_port=8444
     fi
     local created_at
     created_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "2026-11-10T10:00:00Z")
@@ -967,7 +967,7 @@ setup_caddy_decoy() {
 {
     admin off
     http_port 80
-    https_port 8443
+    https_port 8444
     default_sni localhost
 }
 
@@ -981,7 +981,7 @@ setup_caddy_decoy() {
     }
 }
 
-${vpn_domain}:8443 {
+${vpn_domain}:8444 {
     tls {
         issuer acme {
             challenges http
@@ -992,7 +992,7 @@ ${vpn_domain}:8443 {
     file_server
 }
 
-localhost:8443, :8443 {
+localhost:8444, :8444 {
     tls internal
     import security_headers
     root * /usr/share/caddy
@@ -1015,7 +1015,7 @@ EOF
 {
     admin off
     http_port 80
-    https_port 8443
+    https_port 8444
     default_sni localhost
 }
 
@@ -1029,7 +1029,7 @@ EOF
     }
 }
 
-localhost:8443, :8443 {
+localhost:8444, :8444 {
     tls internal
     import security_headers
     root * /usr/share/caddy
@@ -1176,7 +1176,7 @@ render_singbox_config() {
     local handshake_server handshake_port
     if [[ -n "$vpn_domain" ]]; then
         handshake_server="127.0.0.1"
-        handshake_port=8443
+        handshake_port=8444
         reality_sni="$vpn_domain"
     else
         handshake_server="${reality_sni}"

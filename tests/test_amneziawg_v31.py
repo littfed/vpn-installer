@@ -102,13 +102,14 @@ def test_build_amnezia_config_awg2_schema():
 
     cfg, vpn_uri = sub_server.build_amnezia_config(manifest, user)
 
-    # 1. Container identifier MUST be amnezia-awg2 (to prevent "AmneziaWG Legacy" badge)
-    assert cfg["defaultContainer"] == "amnezia-awg2"
+    # 1. Container identifier MUST be amnezia-awg (official Amnezia client container identifier)
+    assert cfg["defaultContainer"] == "amnezia-awg"
     assert len(cfg["containers"]) == 1
     c0 = cfg["containers"][0]
-    assert c0["container"] == "amnezia-awg2"
+    assert c0["container"] == "amnezia-awg"
+    assert "awg2" in c0
 
-    # 2. Container payload must contain AWG 3.1 transport protection fields
+    # 2. Container payload must contain AWG 3.1 transport protection fields and last_config
     awg_data = c0["awg"]
     assert awg_data["HeaderProtectionKey"] == "HPK_TEST_KEY_BASE64_32BYTES_LEN=="
     assert awg_data["PresharedKey"] == "CLIENT_DEVICE_PSK_KEY_BASE64==="
@@ -121,11 +122,19 @@ def test_build_amnezia_config_awg2_schema():
     assert awg_data["H3"] == "3"
     assert awg_data["H4"] == "4"
 
+    # last_config must be valid JSON containing config text to prevent ErrorCode: 101
+    assert "last_config" in awg_data
+    last_cfg = json.loads(awg_data["last_config"])
+    assert "config" in last_cfg
+    assert "[Interface]" in last_cfg["config"]
+    assert "[Peer]" in last_cfg["config"]
+    assert "HeaderProtectionKey = HPK_TEST_KEY_BASE64_32BYTES_LEN==" in last_cfg["config"]
+
     # 3. vpn:// URI should decode cleanly
     assert vpn_uri.startswith("vpn://")
     b64_payload = vpn_uri.replace("vpn://", "")
     decoded_json = json.loads(base64.b64decode(b64_payload).decode("utf-8"))
-    assert decoded_json["defaultContainer"] == "amnezia-awg2"
+    assert decoded_json["defaultContainer"] == "amnezia-awg"
 
 
 def test_build_awg_conf_output_31():

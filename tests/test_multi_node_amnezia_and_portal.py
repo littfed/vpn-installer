@@ -296,7 +296,7 @@ def test_sub_server_endpoints_and_web_portal(installed_env):
             assert resp.headers.get("Content-Type") == "application/json; charset=utf-8"
             amnezia_data = json.loads(resp.read().decode("utf-8"))
             assert "containers" in amnezia_data
-            assert amnezia_data["defaultContainer"] == "amnezia-awg2"
+            assert amnezia_data["defaultContainer"] == "amnezia-awg"
             assert resp.headers.get("X-Amnezia-Vpn-Uri", "").startswith("vpn://")
 
         # 5. Test ?format=amnezia-uri

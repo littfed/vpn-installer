@@ -153,6 +153,8 @@ class TestMTProtoProxyTelegram:
         assert "port=8443" in stdout, f"Link must contain port=8443. Got:\n{stdout}"
         assert "secret=ee" in stdout, f"Link must contain secret=ee... Got:\n{stdout}"
         assert "#telegramuser" in stdout, f"Link must contain anchor #telegramuser. Got:\n{stdout}"
+        assert "tg://webproxy?" in stdout, f"Output must contain tg://webproxy? link. Got:\n{stdout}"
+        assert "Telegram WebProxy" in stdout, f"Output must mention Telegram WebProxy. Got:\n{stdout}"
 
         # Show user with QR code
         res_qr = run_bash_cmd([str(vpn_bin).replace("\\", "/"), "user", "show", "telegramuser", "--qr"], env=env)

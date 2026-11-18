@@ -105,7 +105,7 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
 
     for idx, node in enumerate(nodes):
         node_name = node.get("name", f"Node-{idx+1}")
-        host = node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
+        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
         vless = node.get("protocols", {}).get("vless_reality", {})
         hy2 = node.get("protocols", {}).get("hysteria2", {})
 
@@ -278,7 +278,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
 
     for idx, node in enumerate(nodes):
         node_name = node.get("name", f"Node-{idx+1}")
-        host = node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
+        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
         vless = node.get("protocols", {}).get("vless_reality", {})
         hy2 = node.get("protocols", {}).get("hysteria2", {})
 
@@ -655,7 +655,7 @@ def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device
 
     node_name = selected_node.get("name", "Node") if selected_node else "Node"
     awg_proto = selected_node.get("protocols", {}).get("amneziawg", {}) if selected_node else {}
-    server_host = selected_node.get("server") or selected_node.get("domain") or selected_node.get("ipv4") or "127.0.0.1" if selected_node else "127.0.0.1"
+    server_host = selected_node.get("ip") or selected_node.get("server") or selected_node.get("domain") or selected_node.get("ipv4") or "127.0.0.1" if selected_node else "127.0.0.1"
     server_port = awg_proto.get("port", 48291)
     server_pub = awg_proto.get("public_key", "")
     hpk = awg_proto.get("header_protection_key", "")
@@ -790,7 +790,7 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
         if target_node and node.get("name", "").lower() != target_node.lower():
             continue
         awg_proto = node.get("protocols", {}).get("amneziawg", {})
-        host = node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
+        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
         if not containers:
             primary_host = host
         port = str(awg_proto.get("port", 48291))
@@ -837,9 +837,41 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
         if i1:
             awg_dict["I1"] = i1
 
+        # Build raw AWG config for last_config (required by Amnezia client to avoid ErrorCode: 101)
+        conf_text = build_awg_conf(manifest, user, vpn_dir, target_node=node.get("name"), target_device=dev_name)
+        last_config_payload = {
+            "config": conf_text,
+            "client_ip": client_ip,
+            "client_priv_key": client_priv,
+            "client_pub_key": client_pub,
+            "server_pub_key": pub,
+            "hostName": host,
+            "port": port,
+            "H1": h1,
+            "H2": h2,
+            "H3": h3,
+            "H4": h4,
+            "Jc": jc,
+            "Jmax": jmax,
+            "Jmin": jmin,
+            "S1": s1,
+            "S2": s2,
+            "S3": s3,
+            "S4": s4,
+        }
+        if hpk:
+            last_config_payload["HeaderProtectionKey"] = hpk
+        if client_psk:
+            last_config_payload["PresharedKey"] = client_psk
+        if i1:
+            last_config_payload["I1"] = i1
+
+        awg_dict["last_config"] = json.dumps(last_config_payload)
+
         containers.append({
             "awg": awg_dict,
-            "container": "amnezia-awg2"
+            "awg2": awg_dict,
+            "container": "amnezia-awg"
         })
 
     adg_en = manifest.get("adguard", {}).get("enabled", False)
@@ -847,7 +879,7 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
 
     cfg = {
         "containers": containers,
-        "defaultContainer": "amnezia-awg2",
+        "defaultContainer": "amnezia-awg",
         "description": f"VPN - {user.get('name', 'user')} ({dev_name})",
         "dns1": dns1_val,
         "dns2": "77.88.8.8",
@@ -858,12 +890,13 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
     return cfg, vpn_uri
 
 
-def render_proto_card(title, subtitle, uri, qr_svg, is_tg=False):
+def render_proto_card(title, subtitle, uri, qr_svg, is_tg=False, web_url=None):
     escaped_title = html.escape(title)
     escaped_sub = html.escape(subtitle)
     escaped_uri = html.escape(uri)
 
-    tg_action = f"""<a class="btn btn-tg" href="{escaped_uri}">✈️ Открыть в Telegram</a>""" if is_tg else ""
+    tg_action = f"""<a class="btn btn-tg" href="{escaped_uri}">✈️ В Telegram</a>""" if is_tg else ""
+    web_action = f"""<a class="btn btn-outline" href="{html.escape(web_url)}" target="_blank" rel="noopener">🌐 Ссылка t.me</a>""" if web_url else ""
 
     return f"""
     <div class="card proto-card">
@@ -878,6 +911,7 @@ def render_proto_card(title, subtitle, uri, qr_svg, is_tg=False):
       </div>
       <div class="button-row">
         {tg_action}
+        {web_action}
         <button class="btn btn-primary" onclick="copyText('{escaped_uri}', this)">📋 Скопировать</button>
         <button class="btn btn-outline" onclick="showQrModal('{escaped_title}', '{escaped_uri}', this)">📱 QR-код</button>
       </div>
@@ -907,7 +941,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     node_cards = []
     for idx, node in enumerate(nodes):
         n_name = html.escape(node.get("name", f"Node-{idx+1}"))
-        host = html.escape(node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1")
+        host = html.escape(node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1")
         nh = nodes_health.get(node.get("name", ""), {})
         overall_status = nh.get("overall_status", "healthy")
         ping_ms = nh.get("latency_ms", 12 + idx * 28)
@@ -949,7 +983,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     proto_cards = []
     for idx, node in enumerate(nodes):
         n_name = node.get("name", f"Node-{idx+1}")
-        host = node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
+        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
         vless = node.get("protocols", {}).get("vless_reality", {})
         hy2 = node.get("protocols", {}).get("hysteria2", {})
         tuic = node.get("protocols", {}).get("tuic", {})
@@ -974,14 +1008,39 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
             qr_svg = generate_qr_svg(tuic_uri)
             proto_cards.append(render_proto_card(f"TUIC v5 ({n_name})", "Низколатентный протокол на базе QUIC с нативным алгоритмом BBR", tuic_uri, qr_svg))
 
-        tg_sec = user.get("tg_secret") or mtp.get("secret", "")
-        if not tg_sec or not tg_sec.startswith("ee"):
-            dom_hex = "www.cloudflare.com".encode("utf-8").hex()
-            tg_sec = f"ee000102030405060708090a0b0c0d0e0f{dom_hex}"
+        # MTProto Proxy - prefer node's individual secret over global user secret
+        node_tg_sec = mtp.get("secret", "") or user.get("tg_secret", "")
+        if not node_tg_sec or not node_tg_sec.startswith("ee"):
+            target_domain = mtp.get("domain") or vless.get("sni") or "gateway.icloud.com"
+            dom_hex = target_domain.encode("utf-8").hex()
+            node_tg_sec = f"ee000102030405060708090a0b0c0d0e0f{dom_hex}"
         mtp_port = str(mtp.get("port", "8443"))
-        tg_uri = f"tg://proxy?server={host}&port={mtp_port}&secret={tg_sec}#{username}"
-        qr_svg = generate_qr_svg(tg_uri)
-        proto_cards.append(render_proto_card(f"Telegram MTProto ({n_name})", "Специальный прокси для Telegram с маскировкой под Fake-TLS", tg_uri, qr_svg, is_tg=True))
+
+        # 1. Telegram MTProto Proxy (Classic Fake-TLS)
+        tg_uri = f"tg://proxy?server={host}&port={mtp_port}&secret={node_tg_sec}#{username}"
+        tg_web_url = f"https://t.me/proxy?server={host}&port={mtp_port}&secret={node_tg_sec}"
+        qr_svg_tg = generate_qr_svg(tg_uri)
+        proto_cards.append(render_proto_card(
+            f"Telegram MTProto ({n_name})",
+            f"Классический MTProto прокси с Fake-TLS маскировкой (порт {mtp_port})",
+            tg_uri,
+            qr_svg_tg,
+            is_tg=True,
+            web_url=tg_web_url
+        ))
+
+        # 2. Telegram WebProxy (Modern official client protocol)
+        tg_webproxy_uri = f"tg://webproxy?server={host}&port={mtp_port}&secret={node_tg_sec}#{username}"
+        tg_webproxy_url = f"https://t.me/webproxy?server={host}&port={mtp_port}&secret={node_tg_sec}"
+        qr_svg_wp = generate_qr_svg(tg_webproxy_uri)
+        proto_cards.append(render_proto_card(
+            f"Telegram WebProxy ({n_name})",
+            "Новый протокол WebProxy для официальных клиентов Telegram (HTTPS/Web-туннель)",
+            tg_webproxy_uri,
+            qr_svg_wp,
+            is_tg=True,
+            web_url=tg_webproxy_url
+        ))
 
     # Amnezia tabs
     device_tabs_header = []
@@ -1315,7 +1374,7 @@ def build_base64_uris(manifest, user, vpn_dir=None):
     uris = []
     for idx, node in enumerate(nodes):
         node_name = node.get("name", f"Node-{idx+1}")
-        host = node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
+        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
         vless = node.get("protocols", {}).get("vless_reality", {})
         hy2 = node.get("protocols", {}).get("hysteria2", {})
 

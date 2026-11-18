@@ -83,7 +83,7 @@ elif os.path.exists(template_file):
             reality_sni = server_domain if server_domain else reality.get("sni", "")
             reality_handshake = reality.get("handshake", {})
             handshake_server = "127.0.0.1" if server_domain else reality_handshake.get("server", reality_sni)
-            handshake_port = str(8443 if server_domain else reality_handshake.get("server_port", 443))
+            handshake_port = str(8444 if server_domain else reality_handshake.get("server_port", 443))
             t_text = t_text.replace("__NODE_UUID__", node_uuid)
             t_text = t_text.replace("__REALITY_SNI__", reality_sni)
             t_text = t_text.replace("__REALITY_HANDSHAKE_SERVER__", handshake_server)
@@ -115,7 +115,7 @@ for inbound in config.get("inbounds", []):
             inbound["tls"]["server_name"] = server_domain
             inbound["tls"]["reality"]["handshake"] = {
                 "server": "127.0.0.1",
-                "server_port": 8443
+                "server_port": 8444
             }
         vless_users = [
             {
