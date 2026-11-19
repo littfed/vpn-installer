@@ -49,11 +49,12 @@ Available Commands:
   baseline [action]        Manage OS baseline snapshots (snapshot, rollback, list, show)
   rollback-baseline [name] Rollback system network & firewall to clean baseline snapshot
   doctor [--json]          Run deep node health diagnostics and validation audit
+  image [action]           Check Docker image versions and freshness (check, fleet)
   adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
   test remote [args]       Run synthetic E2E latency test via Clash API (Multi-Target)
   probe [args]             Run Canary Probe synthetic audit from Russia against nodes
-  node <action> [args]     Fleet node management (list, add, remove, test)
+  node <action> [args]     Fleet node management (list, add, remove, test, check-images)
   uninstall [--force]      Uninstall node containers, firewall rules, and CLI
   help                     Show this help message
 
@@ -63,6 +64,7 @@ Node Fleet Actions:
                                 Options: --name <name>, --user <user>, --password <pwd>, --key <path>
   vpn node remove <name|ip>     Remove a node from the fleet registry
   vpn node test [--node <name>] Run Canary Probe against fleet nodes
+  vpn node check-images [--json] Check Docker image freshness across all fleet nodes
 
 Probe Actions:
   vpn probe [--node <name>] [--protocol <vless|hy2|tuic|awg|mtproto>] [--json]
@@ -86,6 +88,7 @@ System Actions:
   vpn system disable-sub         Disable adaptive subscription endpoint
   vpn system status              Show subscription endpoint status
   vpn system harden [--dry-run]  Run OS security hardening (littfed/server-setup)
+  vpn system check-updates       Check for outdated Docker images (read-only)
 
 Maintenance Actions:
   vpn backup [file]              Create backup archive (.tar.gz)
@@ -1881,6 +1884,43 @@ cmd_system_harden() {
     echo "[✓] Host system hardening completed."
 }
 
+cmd_image_check() {
+    local img_script=""
+    if [[ -f "${VPN_DIR}/scripts/image-check.py" ]]; then
+        img_script="${VPN_DIR}/scripts/image-check.py"
+    elif [[ -f "${REPO_ROOT}/scripts/image-check.py" ]]; then
+        img_script="${REPO_ROOT}/scripts/image-check.py"
+    fi
+
+    if [[ -z "$img_script" ]]; then
+        echo "Error: image-check.py not found in ${VPN_DIR}/scripts or ${REPO_ROOT}/scripts" >&2
+        return 1
+    fi
+
+    run_python "$img_script" --vpn-dir "$VPN_DIR" "$@"
+}
+
+cmd_image() {
+    local subcmd="${1:-check}"
+    if [[ "$subcmd" =~ ^- ]]; then
+        cmd_image_check "$@"
+        return $?
+    fi
+    shift || true
+
+    case "$subcmd" in
+        check|list|status|"")
+            cmd_image_check "$@"
+            ;;
+        fleet)
+            cmd_image_check --fleet "$@"
+            ;;
+        *)
+            cmd_image_check "$subcmd" "$@"
+            ;;
+    esac
+}
+
 cmd_system() {
     local action="${1:-}"
     shift || true
@@ -1898,9 +1938,12 @@ cmd_system() {
         harden)
             cmd_system_harden "$@"
             ;;
+        check-updates|images|check-images)
+            cmd_image_check "$@"
+            ;;
         *)
             echo "Error: Unknown system action '$action'." >&2
-            echo "Usage: vpn system {enable-sub|disable-sub|status|harden}" >&2
+            echo "Usage: vpn system {enable-sub|disable-sub|status|harden|check-updates}" >&2
             return 1
             ;;
     esac
@@ -2250,8 +2293,11 @@ cmd_node() {
         test|check|probe)
             cmd_probe "$@"
             ;;
+        images|check-images)
+            cmd_image_check --fleet "$@"
+            ;;
         *)
-            echo "Usage: vpn node <list|add|remove|test> [args]" >&2
+            echo "Usage: vpn node <list|add|remove|test|check-images> [args]" >&2
             return 1
             ;;
     esac
@@ -2420,6 +2466,9 @@ main() {
             ;;
         doctor)
             cmd_doctor "$@"
+            ;;
+        image)
+            cmd_image "$@"
             ;;
         adguard)
             cmd_adguard "$@"
