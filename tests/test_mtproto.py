@@ -152,7 +152,10 @@ class TestMTProtoProxyTelegram:
         assert "server=198.51.100.1" in stdout, f"Link must contain server IP. Got:\n{stdout}"
         assert "port=8443" in stdout, f"Link must contain port=8443. Got:\n{stdout}"
         assert "secret=ee" in stdout, f"Link must contain secret=ee... Got:\n{stdout}"
-        assert "#telegramuser" in stdout, f"Link must contain anchor #telegramuser. Got:\n{stdout}"
+        tg_lines = [l.strip() for l in stdout.splitlines() if l.strip().startswith("tg://proxy?")]
+        assert len(tg_lines) >= 1, f"Expected at least one tg:// line. Got:\n{stdout}"
+        for tl in tg_lines:
+            assert "#" not in tl, f"Telegram MTProto link must not contain anchor fragment '#'. Got: {tl}"
 
         # Show user with QR code
         res_qr = run_bash_cmd([str(vpn_bin).replace("\\", "/"), "user", "show", "telegramuser", "--qr"], env=env)

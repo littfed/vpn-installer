@@ -678,7 +678,7 @@ if hy2_pin:
     hy2_uri = f"hysteria2://{password}@{server_ip}:{hy2_port}/?sni={reality_sni}&obfs=salamander&obfs-password={hy2_obfs}&pinSHA256={hy2_pin}&pinnedPeerCertSha256={hy2_pin}#{username}-Hy2"
 else:
     hy2_uri = f"hysteria2://{password}@{server_ip}:{hy2_port}/?sni={reality_sni}&obfs=salamander&obfs-password={hy2_obfs}&insecure=1#{username}-Hy2"
-tg_uri = f"tg://proxy?server={server_ip}&port={mtproto_port}&secret={tg_secret}#{username}"
+tg_uri = f"tg://proxy?server={server_ip}&port={mtproto_port}&secret={tg_secret}"
 
 # Fleet MTProto proxies if nodes.json exists
 vpn_dir = os.path.dirname(manifest_file)
@@ -700,7 +700,7 @@ if os.path.exists(nodes_file):
                 if not fn_sec or not fn_sec.startswith("ee"):
                     fn_dom = fn_mtp.get("domain") or reality_sni or "gateway.icloud.com"
                     fn_sec = f"ee000102030405060708090a0b0c0d0e0f{fn_dom.encode('utf-8').hex()}"
-                fn_uri = f"tg://proxy?server={fn_host}&port={fn_port}&secret={fn_sec}#{username}-{fn_name}"
+                fn_uri = f"tg://proxy?server={fn_host}&port={fn_port}&secret={fn_sec}"
                 fleet_tg_proxies.append({"name": fn_name, "host": fn_host, "port": fn_port, "uri": fn_uri})
     except Exception:
         pass
@@ -959,6 +959,9 @@ print(json.dumps(out))
         echo "--- Subscription URL ---"
         echo "$sub_url"
         echo ""
+        echo "--- Telegram Proxy Portal ---"
+        echo "${sub_url}?format=tg"
+        echo ""
     fi
 
     if [[ -n "$devices_summary" ]]; then
@@ -1045,6 +1048,147 @@ for p in proxies:
             echo ""
         fi
         echo "(Tip: Run 'vpn user show $username --device <name> --qr' to display terminal QR codes)"
+    fi
+    echo "=========================================================="
+}
+
+cmd_user_tg() {
+    local username="${1:-}"
+    local qr_flag="${2:-}"
+
+    if [[ -z "$username" ]]; then
+        echo "Error: Username is required." >&2
+        echo "Usage: vpn user tg <user> [--qr]" >&2
+        return 1
+    fi
+
+    local users_file="${VPN_DIR}/users.json"
+    if [[ ! -f "$users_file" ]]; then
+        echo "Error: User '$username' not found." >&2
+        return 1
+    fi
+
+    local py_res
+    py_res=$(run_python -c '
+import json, sys, os
+users_file = sys.argv[1]
+manifest_file = sys.argv[2]
+username = sys.argv[3]
+
+with open(users_file, "r") as uf:
+    users = json.load(uf).get("users", [])
+user = next((u for u in users if u.get("name") == username), None)
+if not user:
+    sys.exit(1)
+
+token = user.get("sub_token", "")
+domain = ""
+server_ip = "127.0.0.1"
+if os.path.exists(manifest_file):
+    try:
+        with open(manifest_file, "r") as mf:
+            m = json.load(mf)
+            domain = m.get("server", {}).get("domain", "")
+            server_ip = m.get("server", {}).get("ipv4", "127.0.0.1")
+    except Exception:
+        pass
+sub_host = domain if domain else server_ip
+
+nodes_file = os.path.join(os.path.dirname(manifest_file), "nodes.json")
+proxies = []
+if os.path.exists(nodes_file):
+    try:
+        with open(nodes_file, "r") as nf:
+            for idx, fn in enumerate(json.load(nf).get("nodes", [])):
+                fn_name = fn.get("name", f"Node-{idx+1}")
+                fn_host = fn.get("ip") or fn.get("server") or fn.get("domain") or fn.get("ipv4")
+                if not fn_host:
+                    continue
+                fn_mtp = fn.get("protocols", {}).get("mtproto", {})
+                if not fn_mtp or not fn_mtp.get("enabled", True):
+                    continue
+                fn_port = str(fn_mtp.get("port", 8443))
+                fn_sec = fn_mtp.get("secret", "") or user.get("tg_secret", "")
+                if not fn_sec or not fn_sec.startswith("ee"):
+                    fn_dom = fn_mtp.get("domain") or "gateway.icloud.com"
+                    fn_sec = f"ee000102030405060708090a0b0c0d0e0f{fn_dom.encode().hex()}"
+                proxies.append({
+                    "name": fn_name,
+                    "host": fn_host,
+                    "port": fn_port,
+                    "uri": f"tg://proxy?server={fn_host}&port={fn_port}&secret={fn_sec}",
+                    "tme": f"https://t.me/proxy?server={fn_host}&port={fn_port}&secret={fn_sec}"
+                })
+    except Exception:
+        pass
+
+if not proxies:
+    sec = user.get("tg_secret", "") or f"ee000102030405060708090a0b0c0d0e0f{'gateway.icloud.com'.encode().hex()}"
+    proxies.append({
+        "name": "Default",
+        "host": server_ip,
+        "port": "8443",
+        "uri": f"tg://proxy?server={server_ip}&port=8443&secret={sec}",
+        "tme": f"https://t.me/proxy?server={server_ip}&port=8443&secret={sec}"
+    })
+
+portal_url = f"https://{sub_host}/sub/{token}?format=tg" if token else ""
+
+print(json.dumps({
+    "user": username,
+    "portal_url": portal_url,
+    "proxies": proxies
+}))
+' "$users_file" "$MANIFEST_FILE" "$username" 2>/dev/null)
+
+    if [[ $? -ne 0 || -z "$py_res" ]]; then
+        echo "Error: User '$username' not found." >&2
+        return 1
+    fi
+
+    local portal_url
+    portal_url=$(echo "$py_res" | run_python -c "import json, sys; print(json.load(sys.stdin).get('portal_url', ''))")
+
+    echo "=========================================================="
+    echo "Telegram MTProto Proxies • $username"
+    echo "=========================================================="
+    if [[ -n "$portal_url" ]]; then
+        echo ""
+        echo "🌐 Telegram Web Portal (Cards + Inline QR Codes):"
+        echo "$portal_url"
+        if [[ "$qr_flag" == "--qr" ]]; then
+            echo ""
+            render_qr "$portal_url"
+        fi
+    fi
+    echo ""
+    echo "--- Proxy Links List ---"
+    echo "$py_res" | run_python -c '
+import json, sys
+data = json.load(sys.stdin)
+for p in data.get("proxies", []):
+    name = p.get("name")
+    host = p.get("host")
+    port = p.get("port")
+    uri = p.get("uri")
+    tme = p.get("tme")
+    print(f"[{name}] ({host}:{port})")
+    print(f"  tg:// : {uri}")
+    print(f"  t.me  : {tme}")
+    print()
+'
+    if [[ "$qr_flag" == "--qr" ]]; then
+        echo "--- Terminal QR Codes ---"
+        local count
+        count=$(echo "$py_res" | run_python -c "import json, sys; print(len(json.load(sys.stdin).get('proxies', [])))")
+        for (( i=0; i<count; i++ )); do
+            local p_name p_uri
+            p_name=$(echo "$py_res" | run_python -c "import json, sys; print(json.load(sys.stdin)['proxies'][$i]['name'])")
+            p_uri=$(echo "$py_res" | run_python -c "import json, sys; print(json.load(sys.stdin)['proxies'][$i]['uri'])")
+            echo "--- QR: $p_name ---"
+            render_qr "$p_uri"
+            echo ""
+        done
     fi
     echo "=========================================================="
 }
@@ -1731,9 +1875,12 @@ cmd_user() {
         device)
             cmd_user_device "$@"
             ;;
+        tg|telegram)
+            cmd_user_tg "$@"
+            ;;
         *)
             echo "Unknown user action: $action" >&2
-            echo "Usage: vpn user [add|list|show|suspend|enable|kick|delete|device]" >&2
+            echo "Usage: vpn user [add|list|show|tg|suspend|enable|kick|delete|device]" >&2
             return 1
             ;;
     esac
@@ -2478,6 +2625,9 @@ main() {
             ;;
         user)
             cmd_user "$@"
+            ;;
+        tg|telegram)
+            cmd_user_tg "$@"
             ;;
         system)
             cmd_system "$@"
