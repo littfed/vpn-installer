@@ -143,9 +143,9 @@ def test_multi_node_mtproto_and_webproxy_distinct_secrets(tmp_path):
     assert "server=45.81.243.59" in html and "ee22222222222222222222222222222222" in html
     assert "server=93.177.116.42" in html and "ee33333333333333333333333333333333" in html
 
-    # 2. Verify Telegram WebProxy cards are rendered for all nodes
-    assert "Telegram WebProxy (Node-1)" in html
-    assert "Telegram WebProxy (Node-2)" in html
-    assert "Telegram WebProxy (Node-3)" in html
-    assert "tg://webproxy?server=103.54.16.241" in html
-    assert "https://t.me/webproxy?server=103.54.16.241" in html
+    # 2. Verify Telegram MTProto cards are rendered for all nodes and WebProxy is removed
+    assert "Telegram MTProto (Node-1)" in html
+    assert "Telegram MTProto (Node-2)" in html
+    assert "Telegram MTProto (Node-3)" in html
+    assert "tg://webproxy" not in html
+    assert "https://t.me/webproxy" not in html

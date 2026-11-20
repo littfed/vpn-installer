@@ -1070,19 +1070,6 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
             web_url=tg_web_url
         ))
 
-        # 2. Telegram WebProxy (Modern official client protocol)
-        tg_webproxy_uri = f"tg://webproxy?server={host}&port={mtp_port}&secret={node_tg_sec}#{username}"
-        tg_webproxy_url = f"https://t.me/webproxy?server={host}&port={mtp_port}&secret={node_tg_sec}"
-        qr_svg_wp = generate_qr_svg(tg_webproxy_uri)
-        proto_cards.append(render_proto_card(
-            f"Telegram WebProxy ({n_name})",
-            "Новый протокол WebProxy для официальных клиентов Telegram (HTTPS/Web-туннель)",
-            tg_webproxy_uri,
-            qr_svg_wp,
-            is_tg=True,
-            web_url=tg_webproxy_url
-        ))
-
     # Amnezia tabs
     device_tabs_header = []
     device_tabs_content = []

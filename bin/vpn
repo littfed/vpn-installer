@@ -679,7 +679,34 @@ if hy2_pin:
 else:
     hy2_uri = f"hysteria2://{password}@{server_ip}:{hy2_port}/?sni={reality_sni}&obfs=salamander&obfs-password={hy2_obfs}&insecure=1#{username}-Hy2"
 tg_uri = f"tg://proxy?server={server_ip}&port={mtproto_port}&secret={tg_secret}#{username}"
-tg_webproxy_uri = f"tg://webproxy?server={server_ip}&port={mtproto_port}&secret={tg_secret}#{username}"
+
+# Fleet MTProto proxies if nodes.json exists
+vpn_dir = os.path.dirname(manifest_file)
+nodes_file = os.path.join(vpn_dir, "nodes.json")
+fleet_tg_proxies = []
+if os.path.exists(nodes_file):
+    try:
+        with open(nodes_file, "r", encoding="utf-8") as nf:
+            for idx, fn in enumerate(json.load(nf).get("nodes", [])):
+                fn_name = fn.get("name", f"Node-{idx+1}")
+                fn_host = fn.get("ip") or fn.get("server") or fn.get("domain") or fn.get("ipv4")
+                if not fn_host:
+                    continue
+                fn_mtp = fn.get("protocols", {}).get("mtproto", {})
+                if not fn_mtp or not fn_mtp.get("enabled", True):
+                    continue
+                fn_port = str(fn_mtp.get("port", 8443))
+                fn_sec = fn_mtp.get("secret", "") or user.get("tg_secret", "")
+                if not fn_sec or not fn_sec.startswith("ee"):
+                    fn_dom = fn_mtp.get("domain") or reality_sni or "gateway.icloud.com"
+                    fn_sec = f"ee000102030405060708090a0b0c0d0e0f{fn_dom.encode('utf-8').hex()}"
+                fn_uri = f"tg://proxy?server={fn_host}&port={fn_port}&secret={fn_sec}#{username}-{fn_name}"
+                fleet_tg_proxies.append({"name": fn_name, "host": fn_host, "port": fn_port, "uri": fn_uri})
+    except Exception:
+        pass
+
+if not fleet_tg_proxies:
+    fleet_tg_proxies = [{"name": "Default", "host": server_ip, "port": mtproto_port, "uri": tg_uri}]
 
 sub_token = user.get("sub_token", "")
 domain = ""
@@ -893,7 +920,7 @@ out = {
     "hy2_uri": hy2_uri,
     "tuic_uri": tuic_uri,
     "tg_uri": tg_uri,
-    "tg_webproxy_uri": tg_webproxy_uri,
+    "tg_proxies": fleet_tg_proxies,
     "sub_url": sub_url,
     "awg_conf": awg_conf,
     "selected_device": selected_device,
@@ -909,12 +936,12 @@ print(json.dumps(out))
         return 1
     fi
 
-    local vless_uri hy2_uri tuic_uri tg_uri tg_webproxy_uri user_status user_uuid sub_url awg_conf selected_device devices_summary
+    local vless_uri hy2_uri tuic_uri tg_uri tg_proxies_json user_status user_uuid sub_url awg_conf selected_device devices_summary
     vless_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['vless_uri'])")
     hy2_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['hy2_uri'])")
     tuic_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('tuic_uri', ''))")
     tg_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['tg_uri'])")
-    tg_webproxy_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('tg_webproxy_uri', ''))")
+    tg_proxies_json=$(echo "$py_output" | run_python -c "import json, sys; print(json.dumps(json.load(sys.stdin).get('tg_proxies', [])))")
     sub_url=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('sub_url', ''))")
     user_status=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['status'])")
     user_uuid=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['uuid'])")
@@ -968,19 +995,19 @@ print(json.dumps(out))
             echo ""
         fi
         echo "--- Telegram MTProto ---"
-        echo "$tg_uri"
-        echo ""
+        run_python -c "
+import json, sys
+proxies = json.loads(sys.argv[1])
+for p in proxies:
+    lbl = f\"[{p.get('name')}] ({p.get('host')}:{p.get('port')})\" if len(proxies) > 1 else \"\"
+    if lbl:
+        print(lbl)
+    print(p.get('uri'))
+    print()
+" "$tg_proxies_json"
         echo "--- Telegram MTProto QR Code ---"
         render_qr "$tg_uri"
         echo ""
-        if [[ -n "$tg_webproxy_uri" ]]; then
-            echo "--- Telegram WebProxy ---"
-            echo "$tg_webproxy_uri"
-            echo ""
-            echo "--- Telegram WebProxy QR Code ---"
-            render_qr "$tg_webproxy_uri"
-            echo ""
-        fi
         if [[ -n "$awg_conf" ]]; then
             echo "--- AmneziaWG (.conf) [$selected_device] ---"
             echo "$awg_conf"
@@ -1002,13 +1029,16 @@ print(json.dumps(out))
             echo ""
         fi
         echo "--- Telegram MTProto ---"
-        echo "$tg_uri"
-        echo ""
-        if [[ -n "$tg_webproxy_uri" ]]; then
-            echo "--- Telegram WebProxy ---"
-            echo "$tg_webproxy_uri"
-            echo ""
-        fi
+        run_python -c "
+import json, sys
+proxies = json.loads(sys.argv[1])
+for p in proxies:
+    lbl = f\"[{p.get('name')}] ({p.get('host')}:{p.get('port')})\" if len(proxies) > 1 else \"\"
+    if lbl:
+        print(lbl)
+    print(p.get('uri'))
+    print()
+" "$tg_proxies_json"
         if [[ -n "$awg_conf" ]]; then
             echo "--- AmneziaWG (.conf) [$selected_device] ---"
             echo "$awg_conf"
