@@ -1687,9 +1687,10 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
         vless_flag = "-DEGRADED" if vless_status == "degraded" else ""
         hy2_flag = "-DEGRADED" if hy2_status == "degraded" else ""
 
+        fp = "firefox" if is_happ else "chrome"
         if vless.get("enabled", True) and vless.get("public_key"):
             uris.append(
-                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&pbk={vless.get('public_key', '')}&fp=chrome&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality{suffix}{vless_flag}"
+                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&pbk={vless.get('public_key', '')}&fp={fp}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality{suffix}{vless_flag}"
             )
         if hy2.get("enabled", True):
             hy2_pin = hy2.get("pin_sha256") or hy2.get("pinned_peer_cert_sha256") or ""

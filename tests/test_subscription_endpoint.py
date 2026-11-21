@@ -589,10 +589,10 @@ class TestSubscriptionEndpoint:
         assert any(l.startswith("ss://") for l in lines_std)
         assert len(lines_std) == 4
 
-        # HAPP client: receives ONLY vless:// and hysteria2://
+        # HAPP client: receives ONLY vless:// and hysteria2:// with fp=firefox for DPI avoidance
         b64_happ = sub_server.build_base64_uris(manifest, user, is_happ=True)
         lines_happ = [line for line in base64.b64decode(b64_happ).decode("utf-8").splitlines() if line.strip()]
-        assert any(l.startswith("vless://") for l in lines_happ)
+        assert any(l.startswith("vless://") and "fp=firefox" in l for l in lines_happ)
         assert any(l.startswith("hysteria2://") for l in lines_happ)
         assert not any(l.startswith("tuic://") for l in lines_happ)
         assert not any(l.startswith("ss://") for l in lines_happ)
