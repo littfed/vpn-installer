@@ -457,6 +457,14 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             "detour": dns_detour
         }
 
+    fallback_dns_server = {
+        "tag": "dns-fallback",
+        "type": "https",
+        "server": "dns9.quad9.net",
+        "path": "/dns-query",
+        "detour": dns_detour
+    }
+
     config = {
         "log": {
             "level": "info",
@@ -465,6 +473,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
         "dns": {
             "servers": [
                 remote_dns_server,
+                fallback_dns_server,
                 {
                     "tag": "dns-direct",
                     "type": "udp",
@@ -1351,7 +1360,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     function copyText(str, btn) {{
       navigator.clipboard.writeText(str).then(() => {{
         const orig = btn.innerHTML;
-        btn.innerHTML = '✓ Скопировано!';
+        btn.innerHTML = '✓';
         setTimeout(() => {{ btn.innerHTML = orig; }}, 2000);
       }}).catch(() => {{
         prompt("Скопируйте ссылку вручную:", str);
@@ -1398,8 +1407,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
 """
 
 
-def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
-    username = html.escape(user.get("name", "User"))
+def build_telegram_cards_html(manifest, user, vpn_dir=None):
     nodes = get_nodes(manifest, vpn_dir)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
@@ -1426,7 +1434,7 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
 
         node_tg_sec = mtp.get("secret", "") or user.get("tg_secret", "")
         if not node_tg_sec or not node_tg_sec.startswith("ee"):
-            target_domain = mtp.get("domain") or manifest.get("protocols", {}).get("vless_reality", {}).get("sni") or "gateway.icloud.com"
+            target_domain = mtp.get("domain") or manifest.get("protocols", {}).get("vless_reality", {}).get("sni") or "wb.ru"
             dom_hex = target_domain.encode("utf-8").hex()
             node_tg_sec = f"ee000102030405060708090a0b0c0d0e0f{dom_hex}"
         mtp_port = str(mtp.get("port", "8443"))
@@ -1446,16 +1454,11 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
             </div>
             <span class="badge {badge_cls}">{status_lbl}</span>
           </div>
-          <div class="node-meta">
-            <span>⚡ Задержка: <strong>{ping_ms} мс</strong></span>
-            <span>🛡️ Маскировка: <strong>Fake-TLS</strong></span>
-          </div>
 
           <div class="qr-preview-container">
             <div class="qr-preview-box">
               {qr_svg}
             </div>
-            <div class="qr-caption">Наведите камеру смартфона для добавления</div>
           </div>
 
           <div class="uri-container">
@@ -1464,9 +1467,9 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
           </div>
 
           <div class="button-row">
-            <a class="btn btn-tg btn-lg" style="flex: 1 1 180px;" href="{html.escape(tg_uri)}">✈️ Подключить в Telegram</a>
-            <a class="btn btn-outline" href="{html.escape(tg_web_url)}" target="_blank" rel="noopener">🌐 Ссылка t.me</a>
-            <button class="btn btn-primary" onclick="copyText('{html.escape(tg_uri)}', this)">📋 Скопировать</button>
+            <a class="btn btn-tg" style="flex: 1;" href="{html.escape(tg_uri)}">✈️ Подключить</a>
+            <a class="btn btn-outline" style="flex: 1;" href="{html.escape(tg_web_url)}" target="_blank" rel="noopener">🌐 Ссылка t.me</a>
+            <button class="btn btn-primary btn-copy" onclick="copyText('{html.escape(tg_uri)}', this)" title="Скопировать ссылку">📋</button>
           </div>
         </div>
         """)
@@ -1477,7 +1480,7 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
         mtp_port = str(mtp.get("port", "8443"))
         sec = user.get("tg_secret", "") or mtp.get("secret", "")
         if not sec or not sec.startswith("ee"):
-            sec = f"ee000102030405060708090a0b0c0d0e0f{'gateway.icloud.com'.encode('utf-8').hex()}"
+            sec = f"ee000102030405060708090a0b0c0d0e0f{'wb.ru'.encode('utf-8').hex()}"
         tg_uri = f"tg://proxy?server={server_ip}&port={mtp_port}&secret={sec}"
         tg_web_url = f"https://t.me/proxy?server={server_ip}&port={mtp_port}&secret={sec}"
         all_tg_uris.append(tg_uri)
@@ -1491,37 +1494,44 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
             </div>
             <span class="badge badge-healthy">● Доступен</span>
           </div>
-          <div class="node-meta">
-            <span>⚡ Задержка: <strong>20 мс</strong></span>
-            <span>🛡️ Маскировка: <strong>Fake-TLS</strong></span>
-          </div>
           <div class="qr-preview-container">
             <div class="qr-preview-box">
               {qr_svg}
             </div>
-            <div class="qr-caption">Наведите камеру смартфона для добавления</div>
           </div>
           <div class="uri-container">
             <input type="text" readonly value="{html.escape(tg_uri)}" class="uri-input" onclick="this.select()">
             <input type="hidden" class="tg-link-hidden" value="{html.escape(tg_uri)}">
           </div>
           <div class="button-row">
-            <a class="btn btn-tg btn-lg" style="flex: 1 1 180px;" href="{html.escape(tg_uri)}">✈️ Подключить в Telegram</a>
-            <a class="btn btn-outline" href="{html.escape(tg_web_url)}" target="_blank" rel="noopener">🌐 Ссылка t.me</a>
-            <button class="btn btn-primary" onclick="copyText('{html.escape(tg_uri)}', this)">📋 Скопировать</button>
+            <a class="btn btn-tg" style="flex: 1;" href="{html.escape(tg_uri)}">✈️ Подключить</a>
+            <a class="btn btn-outline" style="flex: 1;" href="{html.escape(tg_web_url)}" target="_blank" rel="noopener">🌐 Ссылка t.me</a>
+            <button class="btn btn-primary btn-copy" onclick="copyText('{html.escape(tg_uri)}', this)" title="Скопировать ссылку">📋</button>
           </div>
         </div>
         """)
 
-    nodes_count = len(tg_cards)
-    main_dashboard_url = base_url if base_url else "/"
+    return "".join(tg_cards), len(tg_cards)
+
+
+def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
+    nodes = get_nodes(manifest, vpn_dir)
+    mtp_nodes = []
+    for node in nodes:
+        mtp = node.get("protocols", {}).get("mtproto", {})
+        if not mtp and "protocols" in manifest:
+            mtp = manifest.get("protocols", {}).get("mtproto", {})
+        if mtp and not mtp.get("enabled", True):
+            continue
+        mtp_nodes.append(node)
+    nodes_count = len(mtp_nodes) if mtp_nodes else 1
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Telegram Прокси • {username}</title>
+  <title>Telegram Прокси</title>
   <style>
     :root {{
       --bg-body: #090d16;
@@ -1538,13 +1548,10 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
     * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
     body {{ background-color: var(--bg-body); color: var(--text-main); line-height: 1.5; padding: 24px 16px; min-height: 100vh; }}
     .container {{ max-width: 960px; margin: 0 auto; }}
-    header {{ background: linear-gradient(135deg, #132238, #0c182b); border: 1px solid var(--border-card); border-radius: 16px; padding: 28px 24px; margin-bottom: 24px; box-shadow: 0 8px 24px rgba(0,0,0,0.3); }}
-    .hero-top {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }}
+    header {{ background: linear-gradient(135deg, #132238, #0c182b); border: 1px solid var(--border-card); border-radius: 16px; padding: 20px 24px; margin-bottom: 24px; box-shadow: 0 8px 24px rgba(0,0,0,0.3); }}
+    .hero-top {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }}
     .hero-title {{ font-size: 26px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 10px; }}
     .hero-badge {{ display: inline-flex; align-items: center; background: rgba(34, 158, 217, 0.15); color: #38bdf8; padding: 6px 14px; border-radius: 20px; font-size: 14px; font-weight: 600; border: 1px solid rgba(34, 158, 217, 0.3); }}
-    .hero-desc {{ color: var(--text-muted); font-size: 14px; margin-bottom: 20px; line-height: 1.6; }}
-    
-    .quick-toolbar {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}
 
     h2.section-title {{ font-size: 20px; font-weight: 700; margin: 28px 0 16px 0; color: #f8fafc; display: flex; align-items: center; gap: 8px; }}
     .grid {{ display: grid; gap: 20px; }}
@@ -1561,83 +1568,94 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
     .node-meta {{ display: flex; justify-content: space-between; font-size: 13px; color: var(--text-muted); border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px; margin-top: 8px; }}
 
     .qr-preview-container {{ text-align: center; margin: 16px 0; }}
-    .qr-preview-box {{ background: #ffffff; border-radius: 12px; padding: 12px; width: 180px; height: 180px; margin: 0 auto 8px auto; box-shadow: 0 4px 16px rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; }}
+    .qr-preview-box {{ background: #ffffff; border-radius: 12px; padding: 12px; width: 180px; height: 180px; margin: 0 auto; box-shadow: 0 4px 16px rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; }}
     .qr-preview-box svg {{ width: 100%; height: 100%; display: block; }}
-    .qr-caption {{ font-size: 12px; color: var(--text-muted); }}
 
     .uri-container {{ margin: 12px 0; }}
     .uri-input {{ width: 100%; background: rgba(0,0,0,0.35); border: 1px solid var(--border-card); color: #cbd5e1; font-family: monospace; font-size: 12px; padding: 8px 10px; border-radius: 6px; outline: none; }}
     
-    .button-row {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }}
-    .btn {{ display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; transition: background 0.15s ease; }}
+    .button-row {{ display: flex; flex-wrap: nowrap; gap: 8px; margin-top: 10px; align-items: center; }}
+    .btn {{ display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 14px; border-radius: 8px; font-size: 13px; font-weight: normal; text-decoration: none; cursor: pointer; border: none; transition: background 0.15s ease; box-sizing: border-box; }}
     .btn-tg {{ background: var(--tg-blue); color: #fff; }}
     .btn-tg:hover {{ background: var(--tg-hover); }}
     .btn-primary {{ background: #0284c7; color: #fff; }}
     .btn-primary:hover {{ background: #0369a1; }}
     .btn-outline {{ background: transparent; color: #cbd5e1; border: 1px solid #334155; }}
     .btn-outline:hover {{ background: rgba(255,255,255,0.05); color: #fff; }}
+    .btn-copy {{ flex: 0 0 42px; width: 42px; height: 38px; padding: 0; font-size: 16px; border-radius: 8px; }}
     .btn-lg {{ padding: 12px 20px; font-size: 14px; border-radius: 10px; }}
 
-    .info-card {{ background: rgba(34, 158, 217, 0.08); border: 1px solid rgba(34, 158, 217, 0.25); border-radius: 14px; padding: 18px; margin-top: 24px; font-size: 13px; color: #cbd5e1; line-height: 1.6; }}
-    .info-card strong {{ color: #fff; }}
-
-    footer {{ margin-top: 48px; text-align: center; font-size: 13px; color: var(--text-muted); border-top: 1px solid var(--border-card); padding-top: 24px; }}
+    .unlock-card {{ background: var(--bg-card); border: 1px solid var(--border-card); border-radius: 16px; padding: 36px 24px; text-align: center; margin: 24px 0; box-shadow: 0 4px 20px rgba(0,0,0,0.25); }}
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <div class="hero-top">
-        <div>
-          <h1 class="hero-title">✈️ Telegram MTProto Прокси</h1>
-          <div style="font-size: 14px; color: #94a3b8; margin-top: 4px;">Пользователь: <strong style="color:#fff;">{username}</strong></div>
-        </div>
+        <h1 class="hero-title">✈️ Telegram MTProto Прокси</h1>
         <span class="hero-badge">● Узлов доступно: {nodes_count}</span>
-      </div>
-      <div class="hero-desc">
-        Прямые MTProto-прокси для Telegram с маскировкой Fake-TLS. Нажмите кнопку «Подключить» или отсканируйте QR-код камерой телефона. Ссылки полностью соответствуют официальному стандарту Telegram без фрагментов (#), что обеспечивает мгновенную проверку пинга и статуса в приложении.
-      </div>
-      <div class="quick-toolbar">
-        <button class="btn btn-tg btn-lg" onclick="copyAllTg(this)">📋 Скопировать все прокси</button>
-        <a class="btn btn-outline btn-lg" href="{main_dashboard_url}">🌐 Перейти в полный VPN кабинет</a>
       </div>
     </header>
 
-    <h2 class="section-title">📡 Доступные прокси-серверы ({nodes_count})</h2>
-    <div class="grid grid-2">
-      {''.join(tg_cards)}
+    <div id="unlock-box" class="unlock-card">
+      <div style="font-size: 36px; margin-bottom: 12px;">🛡️</div>
+      <h2 style="font-size: 18px; font-weight: 700; color: #f8fafc; margin-bottom: 8px;">Защита от автоматического сканирования</h2>
+      <p style="font-size: 14px; color: var(--text-muted); margin-bottom: 24px; max-width: 440px; margin-left: auto; margin-right: auto;">
+        Нажмите кнопку ниже, чтобы загрузить актуальный список MTProto-прокси для подключения к Telegram.
+      </p>
+      <button id="unlock-btn" class="btn btn-tg btn-lg" onclick="loadProxies()" style="font-size: 15px; padding: 14px 32px; cursor: pointer;">
+        Показать
+      </button>
     </div>
 
-    <div class="info-card">
-      💡 <strong>Совет по использованию:</strong> Добавьте в свой клиент Telegram сразу несколько или все предложенные серверы. Telegram автоматически выбирает наилучший узел и мгновенно переключается на запасной в случае сетевых сбоев или блокировок провайдера.
+    <div id="proxy-container" style="display: none;">
+      <div class="grid grid-2" id="proxy-cards">
+      </div>
     </div>
-
-    <footer>
-      VPN Installer • Официальный MTProto шлюз • Fake-TLS маскировка
-    </footer>
   </div>
 
   <script>
+    function loadProxies() {{
+      const btn = document.getElementById('unlock-btn');
+      if (btn) {{
+        btn.disabled = true;
+        btn.innerHTML = '⏳ Загрузка...';
+      }}
+      const fetchUrl = window.location.pathname + '?format=tg_data';
+      fetch(fetchUrl)
+        .then(r => {{
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        }})
+        .then(data => {{
+          const cardsEl = document.getElementById('proxy-cards');
+          const unlockEl = document.getElementById('unlock-box');
+          const containerEl = document.getElementById('proxy-container');
+          const badgeEl = document.querySelector('.hero-badge');
+          if (badgeEl && data.count !== undefined) {{
+            badgeEl.textContent = '● Узлов доступно: ' + data.count;
+          }}
+          if (cardsEl) cardsEl.innerHTML = data.cards_html;
+          if (unlockEl) unlockEl.style.display = 'none';
+          if (containerEl) containerEl.style.display = 'block';
+        }})
+        .catch(err => {{
+          if (btn) {{
+            btn.disabled = false;
+            btn.innerHTML = 'Показать';
+          }}
+          alert('Ошибка загрузки прокси. Попробуйте обновить страницу.');
+          console.error(err);
+        }});
+    }}
+
     function copyText(str, btn) {{
       navigator.clipboard.writeText(str).then(() => {{
         const orig = btn.innerHTML;
-        btn.innerHTML = '✓ Скопировано!';
+        btn.innerHTML = '✓';
         setTimeout(() => {{ btn.innerHTML = orig; }}, 2000);
       }}).catch(() => {{
         prompt("Скопируйте ссылку вручную:", str);
-      }});
-    }}
-
-    function copyAllTg(btn) {{
-      const inputs = document.querySelectorAll('.tg-link-hidden');
-      const links = Array.from(inputs).map(i => i.value).join('\\n');
-      if (!links) return;
-      navigator.clipboard.writeText(links).then(() => {{
-        const orig = btn.innerHTML;
-        btn.innerHTML = '✓ Все ' + inputs.length + ' прокси скопированы!';
-        setTimeout(() => {{ btn.innerHTML = orig; }}, 2000);
-      }}).catch(() => {{
-        prompt("Скопируйте ссылки вручную:", links);
       }});
     }}
   </script>
@@ -1671,7 +1689,7 @@ def build_base64_uris(manifest, user, vpn_dir=None):
 
         if vless.get("enabled", True) and vless.get("public_key"):
             uris.append(
-                f"vless://{uuid}@{host}:{vless.get('port', 443)}?security=reality&flow=xtls-rprx-vision&pbk={vless.get('public_key', '')}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&fp=chrome#{username}-Reality{suffix}{vless_flag}"
+                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision&pbk={vless.get('public_key', '')}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&fp=chrome#{username}-Reality{suffix}{vless_flag}"
             )
         if hy2.get("enabled", True):
             hy2_pin = hy2.get("pin_sha256") or hy2.get("pinned_peer_cert_sha256") or ""
@@ -1782,7 +1800,9 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         accept = self.headers.get("Accept", "")
 
         selected_format = "base64"
-        if path_format_tg:
+        if fmt and fmt.lower() in ("tg_data", "tg-data", "data"):
+            selected_format = "tg_data"
+        elif path_format_tg:
             selected_format = "tg"
         elif fmt:
             fmt_lower = fmt.lower()
@@ -1827,6 +1847,11 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             payload = build_telegram_portal_html(manifest_data, target_user, vpn_dir, base_url).encode("utf-8")
             content_type = "text/html; charset=utf-8"
             filename = "telegram-proxies.html"
+        elif selected_format == "tg_data":
+            cards_html, count = build_telegram_cards_html(manifest_data, target_user, vpn_dir)
+            payload = json.dumps({"cards_html": cards_html, "count": count}).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+            filename = "telegram-proxies.json"
         elif selected_format == "html":
             payload = build_dashboard_html(manifest_data, target_user, vpn_dir, base_url).encode("utf-8")
             content_type = "text/html; charset=utf-8"
