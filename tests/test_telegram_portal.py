@@ -56,6 +56,14 @@ def test_fleet_env(tmp_path):
                     "vless_reality": {"enabled": True, "port": 443, "sni": "gateway.icloud.com", "public_key": "pk3", "short_id": "sid3"},
                     "mtproto": {"enabled": True, "port": 8443, "secret": "ee33333333333333333333333333333333"}
                 }
+            },
+            {
+                "name": "Node-4",
+                "ip": "88.218.93.209",
+                "protocols": {
+                    "vless_reality": {"enabled": True, "port": 443, "sni": "gateway.icloud.com", "public_key": "pk4", "short_id": "sid4"},
+                    "mtproto": {"enabled": False, "port": 8443}
+                }
             }
         ]
     }
@@ -86,22 +94,37 @@ def test_build_telegram_portal_html_multi_node_and_no_anchors(test_fleet_env):
 
     html_content = sub_server.build_telegram_portal_html(manifest, user, vpn_dir=str(vpn_dir), base_url=base_url)
 
-    # 1. Contains user name and title
-    assert "alice" in html_content
+    # 1. Contains title, nodes count and unlock button (bot protection: no proxy data in initial HTML)
     assert "Telegram MTProto Прокси" in html_content
     assert "Узлов доступно: 3" in html_content
+    assert "Показать" in html_content
+    assert "Защита от автоматического сканирования" in html_content
+    assert "tg://proxy" not in html_content, "Initial HTML must not contain tg:// links"
+    assert "Скопировать все прокси" not in html_content
+    assert "Перейти в полный VPN кабинет" not in html_content
+    assert "Пользователь:" not in html_content
+    assert "Доступные прокси-серверы" not in html_content
+    assert "Совет по использованию" not in html_content
+    assert "VPN Installer • Официальный MTProto шлюз" not in html_content
 
-    # 2. Contains all fleet nodes
-    assert "Node-1" in html_content and "103.54.16.241" in html_content
-    assert "Node-2" in html_content and "45.81.243.59" in html_content
-    assert "Node-3" in html_content and "93.177.116.42" in html_content
+    # 2. Test dynamic cards generation via build_telegram_cards_html
+    cards_html, count = sub_server.build_telegram_cards_html(manifest, user, vpn_dir=str(vpn_dir))
+    assert count == 3
+    assert "Node-1" in cards_html and "103.54.16.241" in cards_html
+    assert "Node-2" in cards_html and "45.81.243.59" in cards_html
+    assert "Node-3" in cards_html and "93.177.116.42" in cards_html
+    assert "Node-4" not in cards_html, "Node-4 has mtproto.enabled=False, so must not appear"
+    assert "Подключить" in cards_html
+    assert "Подключить в Telegram" not in cards_html
+    assert "Маскировка" not in cards_html
+    assert "Задержка" not in cards_html
+    assert "Наведите камеру смартфона" not in cards_html
+    assert "btn-copy" in cards_html
+    assert "qr-preview-box" in cards_html
+    assert "<svg" in cards_html
 
-    # 3. Contains inline visible SVG QR codes
-    assert "qr-preview-box" in html_content
-    assert "<svg" in html_content
-
-    # 4. Check that ALL tg:// and https://t.me links strictly have NO '#' fragment
-    tg_links = re.findall(r'tg://proxy\?[^\s"\'<>]+', html_content)
+    # Check tg:// links have no '#' fragment
+    tg_links = re.findall(r'tg://proxy\?[^\s"\'<>]+', cards_html)
     assert len(tg_links) >= 3, f"Expected at least 3 tg://proxy links, found: {tg_links}"
     for link in tg_links:
         assert "#" not in link, f"Telegram link MUST NOT contain fragment '#': {link}"
@@ -109,15 +132,10 @@ def test_build_telegram_portal_html_multi_node_and_no_anchors(test_fleet_env):
         assert "port=8443" in link
         assert "secret=ee" in link
 
-    tme_links = re.findall(r'https://t\.me/proxy\?[^\s"\'<>]+', html_content)
+    tme_links = re.findall(r'https://t\.me/proxy\?[^\s"\'<>]+', cards_html)
     assert len(tme_links) >= 3, f"Expected at least 3 t.me links, found: {tme_links}"
     for link in tme_links:
         assert "#" not in link, f"Telegram web link MUST NOT contain fragment '#': {link}"
-
-    # 5. Buttons and back link
-    assert "Скопировать все прокси" in html_content
-    assert "Подключить в Telegram" in html_content
-    assert base_url in html_content
 
 
 def test_main_dashboard_mtproto_has_no_anchors_and_links_to_tg_portal(test_fleet_env):
@@ -152,7 +170,7 @@ def test_telegram_portal_http_routes(test_fleet_env):
     time.sleep(0.1)
 
     try:
-        # Route 1: /sub/<token>?format=tg
+        # Route 1: /sub/<token>?format=tg (initial protected shell)
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         conn.request("GET", "/sub/token_alice_123?format=tg")
         res = conn.getresponse()
@@ -160,8 +178,21 @@ def test_telegram_portal_http_routes(test_fleet_env):
         assert "text/html" in res.getheader("Content-Type")
         body = res.read().decode("utf-8")
         assert "Telegram MTProto Прокси" in body
-        assert "Node-1" in body
-        assert "#alice" not in body
+        assert "Показать" in body
+        assert "Защита от автоматического сканирования" in body
+        assert "Node-1" not in body
+
+        # Route 1b: /sub/<token>?format=tg_data (dynamic cards fetch)
+        conn.request("GET", "/sub/token_alice_123?format=tg_data")
+        res_data = conn.getresponse()
+        assert res_data.status == 200
+        assert "application/json" in res_data.getheader("Content-Type")
+        import json
+        jdata = json.loads(res_data.read().decode("utf-8"))
+        assert "cards_html" in jdata
+        assert "Node-1" in jdata["cards_html"]
+        assert "Подключить" in jdata["cards_html"]
+        assert "Подключить в Telegram" not in jdata["cards_html"]
 
         # Route 2: /sub/<token>?format=telegram
         conn.request("GET", "/sub/token_alice_123?format=telegram")

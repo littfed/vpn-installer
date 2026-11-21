@@ -1,0 +1,29 @@
+[general]
+use_middle_proxy = true
+log_level = "normal"
+
+[general.modes]
+classic = false
+secure = false
+tls = true
+
+[general.links]
+show = "*"
+public_port = __PORT__
+
+[server]
+port = __PORT__
+
+[server.api]
+enabled = false
+
+[[server.listeners]]
+ip = "0.0.0.0"
+
+[censorship]
+tls_domain = "__DOMAIN__"
+mask = true
+tls_emulation = false
+
+[access.users]
+tguser = "__RAW_SECRET__"
