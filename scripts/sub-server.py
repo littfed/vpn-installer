@@ -1135,6 +1135,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     singbox_import_uri = f"sing-box://import-remote-profile?url={quote(singbox_sub_url)}#VPN"
     clash_sub_url = f"{base_url}?format=clash"
     clash_import_uri = f"clash://install-config?url={quote(clash_sub_url)}&name=VPN"
+    happ_routing_link = get_happ_routing_link()
     awg_zip_url = f"{base_url}?format=awg-zip"
     amnezia_vpn_url = f"{base_url}?format=amnezia"
     _, all_nodes_vpn_uri = build_amnezia_config(manifest, user, vpn_dir)
@@ -1277,6 +1278,18 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
         <p class="proto-desc" style="margin-bottom: 16px;">Универсальная прямая подписка для iOS Shadowrocket, Streisand, v2rayNG и NekoBox.</p>
         <div class="button-row">
           <button class="btn btn-outline btn-lg" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="proto-title">⚡ Happ Proxy</h3>
+          <span class="tag">Xray / Mobile</span>
+        </div>
+        <p class="proto-desc" style="margin-bottom: 16px;">VLESS Reality и Hysteria 2. Сервер автоматически передает правила обхода РФ, либо примените их в 1 клик.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <button class="btn btn-secondary" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку подписки</button>
+          <a class="btn btn-outline" style="width:100%; text-align: center; text-decoration: none;" href="{happ_routing_link}">⚡ Применить правила обхода РФ</a>
         </div>
       </div>
     </div>
@@ -1664,6 +1677,59 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
 """
 
 
+def build_happ_routing_json():
+    return {
+        "Name": "Bypass-Russia",
+        "GlobalProxy": "false",
+        "RouteOrder": "block-direct-proxy",
+        "RemoteDNSType": "DoH",
+        "RemoteDNSDomain": "cloudflare-dns.com",
+        "RemoteDNSIP": "1.1.1.1",
+        "DomesticDNSType": "DoU",
+        "DomesticDNSDomain": "",
+        "DomesticDNSIP": "77.88.8.8",
+        "Geoipurl": "",
+        "Geositeurl": "",
+        "LastUpdated": "",
+        "DnsHosts": {},
+        "DirectSites": [
+            "geosite:category-ru",
+            "geosite:ru",
+            "geosite:private",
+            "domain:ru",
+            "domain:su",
+            "domain:xn--p1ai"
+        ],
+        "DirectIp": [
+            "geoip:ru",
+            "geoip:private"
+        ],
+        "ProxySites": [
+            "geosite:google",
+            "geosite:openai",
+            "geosite:anthropic",
+            "geosite:meta",
+            "geosite:twitter",
+            "geosite:youtube",
+            "geosite:instagram"
+        ],
+        "ProxyIp": [],
+        "BlockSites": [
+            "geosite:category-ads-all"
+        ],
+        "BlockIp": [],
+        "DomainStrategy": "IPIfNonMatch",
+        "FakeDNS": "false",
+        "UseChunkFiles": "true"
+    }
+
+
+def get_happ_routing_link():
+    r_json = json.dumps(build_happ_routing_json(), separators=(',', ':'), ensure_ascii=False)
+    r_b64 = base64.b64encode(r_json.encode('utf-8')).decode('utf-8')
+    return f"happ://routing/onadd/{r_b64}"
+
+
 def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
@@ -1731,6 +1797,9 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
 
 
 class SubscriptionHandler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.do_GET()
+
     def log_message(self, format, *args):
         sys.stderr.write(f"[sub-server] {self.address_string()} - {format % args}\n")
 
@@ -1926,6 +1995,8 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", f'{disposition}; filename="{filename}"')
         self.send_header("Profile-Update-Interval", "24")
         self.send_header("Subscription-Userinfo", "upload=0; download=0; total=1073741824000; expire=0")
+        self.send_header("Routing", get_happ_routing_link())
+        self.send_header("Routing-Enable", "true")
         for h_k, h_v in extra_headers:
             self.send_header(h_k, h_v)
         self.end_headers()

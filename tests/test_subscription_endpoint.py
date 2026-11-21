@@ -598,4 +598,31 @@ class TestSubscriptionEndpoint:
         assert not any(l.startswith("ss://") for l in lines_happ)
         assert len(lines_happ) == 2
 
+    def test_happ_routing_schema_and_deeplink(self):
+        """HAPP routing profile must follow the official Happ schema and generate a valid onadd deeplink."""
+        import base64
+        import json
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        r_json = sub_server.build_happ_routing_json()
+        assert r_json["Name"] == "Bypass-Russia"
+        assert r_json["RouteOrder"] == "block-direct-proxy"
+        assert "geosite:ru" in r_json["DirectSites"]
+        assert "geoip:ru" in r_json["DirectIp"]
+        assert "geosite:category-ads-all" in r_json["BlockSites"]
+
+        link = sub_server.get_happ_routing_link()
+        assert link.startswith("happ://routing/onadd/")
+        b64_payload = link.replace("happ://routing/onadd/", "")
+        decoded = json.loads(base64.b64decode(b64_payload).decode("utf-8"))
+        assert decoded["Name"] == "Bypass-Russia"
+        assert decoded["RouteOrder"] == "block-direct-proxy"
+
+
 
