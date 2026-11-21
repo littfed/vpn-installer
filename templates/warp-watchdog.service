@@ -1,0 +1,14 @@
+[Unit]
+Description=Cloudflare WARP WireGuard Endpoint Watchdog and Auto-Rotation
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/vpn-installer/scripts/warp-watchdog.py
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

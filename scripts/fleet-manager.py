@@ -93,7 +93,7 @@ def node_list(vpn_dir, as_json=False):
         if pdict.get("amneziawg", {}).get("enabled"):
             protos.append("AWG")
         if pdict.get("mtproto", {}).get("enabled"):
-            protos.append("MTG")
+            protos.append("Telemt")
         pstr = ", ".join(protos) if protos else "None"
         print(f"{name:<12} {ip:<18} {pstr:<30}")
 

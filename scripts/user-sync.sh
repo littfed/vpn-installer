@@ -182,6 +182,46 @@ for inbound in config.get("inbounds", []):
             }
         ]
 
+# Apply WARP profile and BitTorrent rules from manifest
+warp_meta = m.get("protocols", {}).get("warp", {})
+warp_profile = warp_meta.get("profile", "ai")
+warp_enabled = warp_meta.get("enabled", True) if warp_profile != "disabled" else False
+
+if not warp_enabled or warp_profile == "disabled":
+    config["endpoints"] = [ep for ep in config.get("endpoints", []) if ep.get("tag") != "warp-out"]
+    config["outbounds"] = [ob for ob in config.get("outbounds", []) if ob.get("tag") != "warp-failover"]
+    for r in config.get("route", {}).get("rules", []):
+        if r.get("outbound") == "warp-failover":
+            r["outbound"] = "direct"
+    config.get("route", {})["final"] = "direct"
+elif warp_profile == "full":
+    config.get("route", {})["final"] = "warp-failover"
+    filtered_rules = []
+    for r in config.get("route", {}).get("rules", []):
+        if r.get("rule_set") == ["geosite-google"] and r.get("outbound") == "direct":
+            continue
+        if r.get("domain_suffix") == [".cloudflare.com"] and r.get("outbound") == "direct":
+            continue
+        filtered_rules.append(r)
+    config["route"]["rules"] = filtered_rules
+else:
+    config.get("route", {})["final"] = "direct"
+
+sec = m.get("security", {})
+block_torrents = sec.get("block_torrents", True)
+for r in config.get("route", {}).get("rules", []):
+    if r.get("protocol") == "bittorrent":
+        r["outbound"] = "block" if block_torrents else "direct"
+
+if m.get("adguard", {}).get("enabled", False):
+    config["dns"] = {
+        "servers": [
+            {"tag": "dns-adguard", "type": "udp", "server": "127.0.0.1", "server_port": 53},
+            {"tag": "dns-direct", "type": "local"}
+        ],
+        "final": "dns-adguard"
+    }
+
 with open(output_file, "w", encoding="utf-8") as f:
     json.dump(config, f, indent=2, ensure_ascii=False)
 ' "$MANIFEST_FILE" "$USERS_FILE" "$CONFIG_FILE" "$TEMPLATE_FILE" "$tmp_config"

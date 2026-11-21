@@ -51,6 +51,7 @@ Available Commands:
   doctor [--json]          Run deep node health diagnostics and validation audit
   image [action]           Check Docker image versions and freshness (check, fleet)
   adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
+  torrent [action]         Manage BitTorrent traffic policy (allow, block, status)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
   test remote [args]       Run synthetic E2E latency test via Clash API (Multi-Target)
   probe [args]             Run Canary Probe synthetic audit from Russia against nodes
@@ -149,13 +150,50 @@ cmd_status() {
     fi
     echo "Decoy SNI:     ${reality_sni:-unknown}"
     echo ""
+    local awg_status="48291/UDP (v2.0/v3.1 Header Protection)"
+    local mtp_status="${mtproto_port}/TCP (Fake-TLS Telemt v3)"
+    local adg_status=""
+    if [[ -f "$MANIFEST_FILE" ]]; then
+        local awg_is_en mtp_is_en adg_is_en
+        awg_is_en=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('false' if m.get('protocols',{}).get('amneziawg',{}).get('enabled') is False else 'true')" 2>/dev/null || echo "true")
+        mtp_is_en=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('false' if m.get('protocols',{}).get('mtproto',{}).get('enabled') is False else 'true')" 2>/dev/null || echo "true")
+        adg_is_en=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('true' if m.get('adguard',{}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+        if [[ "$awg_is_en" == "false" ]]; then
+            awg_status="[Disabled by profile]"
+        fi
+        if [[ "$mtp_is_en" == "false" ]]; then
+            mtp_status="[Disabled by profile]"
+        fi
+        if [[ "$adg_is_en" == "true" ]]; then
+            adg_status="  - AdGuard Home:   53/TCP+UDP, 853/TCP, DoH /dns-query"
+        fi
+    fi
+
     echo "Configured Services:"
     echo "  - VLESS Reality:  ${reality_port}/TCP (XTLS-Vision)"
     echo "  - Hysteria 2:     ${hy2_port}/UDP (Salamander Obfs)"
     echo "  - TUIC v5:        8443/UDP (BBR Congestion Control)"
-    echo "  - AmneziaWG:      48291/UDP (v2.0/v3.1 Header Protection)"
-    echo "  - MTProto Proxy:  ${mtproto_port}/TCP (Fake-TLS mtg v2)"
+    echo "  - AmneziaWG:      ${awg_status}"
+    echo "  - MTProto Proxy:  ${mtp_status}"
+    if [[ -n "$adg_status" ]]; then
+        echo "${adg_status}"
+    fi
     echo "  - Decoy (Caddy):  80/TCP & 127.0.0.1:8443 (HTTP-01 & Reality Fallback)"
+    echo ""
+
+    local warp_prof="ai (Smart Failover to Direct)"
+    local bt_policy="Blocked"
+    if [[ -f "$MANIFEST_FILE" ]]; then
+        warp_prof=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print(m.get('protocols',{}).get('warp',{}).get('profile','ai'))" 2>/dev/null || echo "ai")
+        local is_bt_blocked
+        is_bt_blocked=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('true' if m.get('security',{}).get('block_torrents', True) else 'false')" 2>/dev/null || echo "true")
+        if [[ "$is_bt_blocked" == "false" ]]; then
+            bt_policy="Allowed (Direct Egress only)"
+        fi
+    fi
+    echo "Egress & Routing Policy:"
+    echo "  - WARP Profile:   ${warp_prof}"
+    echo "  - BitTorrent:     ${bt_policy}"
     echo ""
 
     echo "--- Service Container Status ---"
@@ -705,7 +743,15 @@ if os.path.exists(nodes_file):
     except Exception:
         pass
 
-if not fleet_tg_proxies:
+local_mtp_enabled = True
+if os.path.exists(manifest_file):
+    try:
+        with open(manifest_file, "r", encoding="utf-8") as mf:
+            local_mtp_enabled = json.load(mf).get("protocols", {}).get("mtproto", {}).get("enabled", True)
+    except Exception:
+        pass
+
+if not fleet_tg_proxies and local_mtp_enabled:
     fleet_tg_proxies = [{"name": "Default", "host": server_ip, "port": mtproto_port, "uri": tg_uri}]
 
 sub_token = user.get("sub_token", "")
@@ -997,8 +1043,9 @@ print(json.dumps(out))
             render_qr "$tuic_uri"
             echo ""
         fi
-        echo "--- Telegram MTProto ---"
-        run_python -c "
+        if [[ -n "$tg_proxies_json" && "$tg_proxies_json" != "[]" ]]; then
+            echo "--- Telegram MTProto ---"
+            run_python -c "
 import json, sys
 proxies = json.loads(sys.argv[1])
 for p in proxies:
@@ -1008,9 +1055,10 @@ for p in proxies:
     print(p.get('uri'))
     print()
 " "$tg_proxies_json"
-        echo "--- Telegram MTProto QR Code ---"
-        render_qr "$tg_uri"
-        echo ""
+            echo "--- Telegram MTProto QR Code ---"
+            render_qr "$tg_uri"
+            echo ""
+        fi
         if [[ -n "$awg_conf" ]]; then
             echo "--- AmneziaWG (.conf) [$selected_device] ---"
             echo "$awg_conf"
@@ -1031,8 +1079,9 @@ for p in proxies:
             echo "$tuic_uri"
             echo ""
         fi
-        echo "--- Telegram MTProto ---"
-        run_python -c "
+        if [[ -n "$tg_proxies_json" && "$tg_proxies_json" != "[]" ]]; then
+            echo "--- Telegram MTProto ---"
+            run_python -c "
 import json, sys
 proxies = json.loads(sys.argv[1])
 for p in proxies:
@@ -1042,6 +1091,7 @@ for p in proxies:
     print(p.get('uri'))
     print()
 " "$tg_proxies_json"
+        fi
         if [[ -n "$awg_conf" ]]; then
             echo "--- AmneziaWG (.conf) [$selected_device] ---"
             echo "$awg_conf"
@@ -2607,6 +2657,90 @@ with open('$manifest_file', 'w', encoding='utf-8') as f:
     esac
 }
 
+cmd_torrent() {
+    local action="${1:-status}"
+    local manifest_file="$VPN_DIR/manifest.json"
+    local config_file="$VPN_DIR/config.json"
+
+    case "$action" in
+        allow|on|enable)
+            echo "[+] Permitting BitTorrent traffic (routed strictly via native direct egress)..."
+            if [[ -f "$manifest_file" ]]; then
+                run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('security', {})['block_torrents'] = False
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+            fi
+            if [[ -f "$config_file" ]]; then
+                run_python -c "
+import json
+with open('$config_file', 'r', encoding='utf-8') as f:
+    c = json.load(f)
+for r in c.get('route', {}).get('rules', []):
+    if r.get('protocol') == 'bittorrent':
+        r['outbound'] = 'direct'
+with open('$config_file', 'w', encoding='utf-8') as f:
+    json.dump(c, f, indent=2)
+"
+            fi
+            if command -v docker >/dev/null 2>&1 && docker ps 2>/dev/null | grep -q "sing-box"; then
+                docker restart sing-box-vpn 2>/dev/null || docker compose -f "$VPN_DIR/docker-compose.yml" restart sing-box 2>/dev/null || true
+            fi
+            echo "[✓] BitTorrent allowed. Egress policy: direct native IP (isolated from WARP)."
+            ;;
+        block|off|disable)
+            echo "[+] Blocking BitTorrent traffic across all node outbounds..."
+            if [[ -f "$manifest_file" ]]; then
+                run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('security', {})['block_torrents'] = True
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+            fi
+            if [[ -f "$config_file" ]]; then
+                run_python -c "
+import json
+with open('$config_file', 'r', encoding='utf-8') as f:
+    c = json.load(f)
+for r in c.get('route', {}).get('rules', []):
+    if r.get('protocol') == 'bittorrent':
+        r['outbound'] = 'block'
+with open('$config_file', 'w', encoding='utf-8') as f:
+    json.dump(c, f, indent=2)
+"
+            fi
+            if command -v docker >/dev/null 2>&1 && docker ps 2>/dev/null | grep -q "sing-box"; then
+                docker restart sing-box-vpn 2>/dev/null || docker compose -f "$VPN_DIR/docker-compose.yml" restart sing-box 2>/dev/null || true
+            fi
+            echo "[✓] BitTorrent traffic is now blocked."
+            ;;
+        status|"")
+            local is_blocked="true"
+            if [[ -f "$manifest_file" ]]; then
+                is_blocked=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('security', {}).get('block_torrents', True) else 'false')" 2>/dev/null || echo "true")
+            elif [[ -f "$config_file" ]]; then
+                is_blocked=$(run_python -c "import json; c=json.load(open('$config_file')); b = any(r.get('protocol')=='bittorrent' and r.get('outbound')=='block' for r in c.get('route',{}).get('rules',[])); print('true' if b else 'false')" 2>/dev/null || echo "true")
+            fi
+            if [[ "$is_blocked" == "true" ]]; then
+                echo "BitTorrent Policy: Blocked"
+            else
+                echo "BitTorrent Policy: Allowed (Direct Egress only - isolated from WARP)"
+            fi
+            ;;
+        *)
+            echo "Usage: vpn torrent [allow|block|status]" >&2
+            return 1
+            ;;
+    esac
+}
+
 main() {
     if [[ $# -eq 0 ]]; then
         show_help
@@ -2652,6 +2786,9 @@ main() {
             ;;
         adguard)
             cmd_adguard "$@"
+            ;;
+        torrent)
+            cmd_torrent "$@"
             ;;
         test-leak)
             cmd_test_leak "$@"

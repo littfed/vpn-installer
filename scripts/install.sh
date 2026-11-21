@@ -8,8 +8,8 @@ VPN_DIR="${VPN_DIR:-/opt/vpn-installer}"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
 SINGBOX_IMAGE="${SINGBOX_IMAGE:-ghcr.io/sagernet/sing-box:latest}"
-MTG_IMAGE="${MTG_IMAGE:-nineseconds/mtg:2}"
-MTPROTO_DOMAIN="${MTPROTO_DOMAIN:-gateway.icloud.com}"
+TELEMT_IMAGE="${TELEMT_IMAGE:-ghcr.io/telemt/telemt:latest}"
+MTPROTO_DOMAIN="${MTPROTO_DOMAIN:-wb.ru}"
 
 SKIP_ROOT_CHECK="${SKIP_ROOT_CHECK:-0}"
 FORCE_NON_ROOT="${FORCE_NON_ROOT:-0}"
@@ -195,7 +195,7 @@ ensure_dependencies() {
 
 setup_directories() {
     log_info "Setting up directory structure at $VPN_DIR..."
-    mkdir -p "$VPN_DIR"/{bin,config,certs,templates,scripts,caddy/html,caddy/data,caddy/config,adguard/work,adguard/conf}
+    mkdir -p "$VPN_DIR"/{bin,config,certs,templates,scripts,telemt,caddy/html,caddy/data,caddy/config,adguard/work,adguard/conf}
     chmod 700 "$VPN_DIR"
 
     # Copy templates, scripts and CLI
@@ -208,11 +208,21 @@ setup_directories() {
         cp -f "${REPO_ROOT}/templates/config.json.template" "$VPN_DIR/templates/config.json.template"
         cp -f "${REPO_ROOT}/templates/Caddyfile" "$VPN_DIR/templates/Caddyfile" 2>/dev/null || true
         cp -f "${REPO_ROOT}/templates/AdGuardHome.yaml.template" "$VPN_DIR/templates/AdGuardHome.yaml.template" 2>/dev/null || true
+        cp -f "${REPO_ROOT}/templates/telemt.toml.template" "$VPN_DIR/templates/telemt.toml.template" 2>/dev/null || true
         mkdir -p "$VPN_DIR/templates/html"
         cp -rf "${REPO_ROOT}/templates/html/"* "$VPN_DIR/templates/html/" 2>/dev/null || true
         cp -f "${REPO_ROOT}/scripts/user-sync.sh" "$VPN_DIR/scripts/user-sync.sh"
         if [[ -f "${REPO_ROOT}/scripts/generate-warp-keys.py" ]]; then
             cp -f "${REPO_ROOT}/scripts/generate-warp-keys.py" "$VPN_DIR/scripts/generate-warp-keys.py"
+        fi
+        if [[ -f "${REPO_ROOT}/scripts/warp-watchdog.py" ]]; then
+            cp -f "${REPO_ROOT}/scripts/warp-watchdog.py" "$VPN_DIR/scripts/warp-watchdog.py"
+        fi
+        if [[ -f "${REPO_ROOT}/templates/warp-watchdog.service" ]]; then
+            cp -f "${REPO_ROOT}/templates/warp-watchdog.service" "$VPN_DIR/templates/warp-watchdog.service" 2>/dev/null || true
+        fi
+        if [[ -f "${REPO_ROOT}/templates/warp-watchdog.timer" ]]; then
+            cp -f "${REPO_ROOT}/templates/warp-watchdog.timer" "$VPN_DIR/templates/warp-watchdog.timer" 2>/dev/null || true
         fi
         if [[ -f "${REPO_ROOT}/scripts/sub-server.py" ]]; then
             cp -f "${REPO_ROOT}/scripts/sub-server.py" "$VPN_DIR/scripts/sub-server.py"
@@ -233,6 +243,7 @@ setup_directories() {
     fi
     chmod 755 "$VPN_DIR/scripts/user-sync.sh" 2>/dev/null || true
     chmod 755 "$VPN_DIR/scripts/generate-warp-keys.py" 2>/dev/null || true
+    chmod 755 "$VPN_DIR/scripts/warp-watchdog.py" 2>/dev/null || true
     chmod 755 "$VPN_DIR/scripts/sub-server.py" 2>/dev/null || true
     chmod 755 "$VPN_DIR/scripts/firewall-setup.sh" 2>/dev/null || true
     chmod 755 "$VPN_DIR/scripts/baseline.sh" 2>/dev/null || true
@@ -260,13 +271,17 @@ get_warp_credentials() {
     warp_reserved=""
     warp_server=""
     warp_port=""
+    warp_license_applied="false"
 
     if [[ -f "$warp_script" ]]; then
         log_info "Generating Cloudflare WARP registration and WireGuard keys..."
         local warp_json=""
-        local warp_cmd_args=()
+        local warp_cmd_args=(--probe-endpoints)
         if [[ -n "${WARP_API_URL:-}" ]]; then
             warp_cmd_args+=(--api-url "$WARP_API_URL")
+        fi
+        if [[ -n "${WARP_LICENSE_KEY:-}" ]]; then
+            warp_cmd_args+=(--license-key "$WARP_LICENSE_KEY")
         fi
         warp_json=$(run_python "$warp_script" "${warp_cmd_args[@]}" 2>/dev/null || true)
         if [[ -n "$warp_json" ]]; then
@@ -283,6 +298,7 @@ try:
     print(json.dumps(data.get("reserved", [0, 0, 0])))
     print(data.get("server", "162.159.192.1"))
     print(data.get("server_port", 2408))
+    print("true" if data.get("license_applied") else "false")
 except Exception:
     pass
 ' 2>/dev/null || true)
@@ -295,6 +311,7 @@ except Exception:
                 warp_reserved=$(echo "$parsed_warp" | sed -n '6p')
                 warp_server=$(echo "$parsed_warp" | sed -n '7p')
                 warp_port=$(echo "$parsed_warp" | sed -n '8p')
+                warp_license_applied=$(echo "$parsed_warp" | sed -n '9p')
             fi
         fi
     fi
@@ -312,21 +329,16 @@ except Exception:
 generate_mtproto_secret() {
     local domain="${1:-$MTPROTO_DOMAIN}"
     local secret=""
-    if command -v docker >/dev/null 2>&1; then
-        secret=$(docker run --rm "$MTG_IMAGE" generate-secret --hex "$domain" 2>/dev/null || true)
-    fi
-    if [[ -z "$secret" ]]; then
-        secret=$(run_python -c '
+    secret=$(run_python -c '
 import secrets, sys
 domain = sys.argv[1]
 domain_hex = domain.encode("utf-8").hex()
 print(f"ee{secrets.token_hex(16)}{domain_hex}")
 ' "$domain" 2>/dev/null || true)
-    fi
     if [[ -z "$secret" ]]; then
         local rand_hex dom_hex
         rand_hex=$(head -c 16 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \r\n' || echo "000102030405060708090a0b0c0d0e0f")
-        dom_hex=$(printf "%s" "$domain" | od -An -tx1 2>/dev/null | tr -d ' \r\n' || echo "7777772e636c6f7564666c6172652e636f6d")
+        dom_hex=$(printf "%s" "$domain" | od -An -tx1 2>/dev/null | tr -d ' \r\n' || echo "77622e7275")
         secret="ee${rand_hex}${dom_hex}"
     fi
     echo "$secret"
@@ -386,6 +398,33 @@ with open(manifest_file, "w", encoding="utf-8") as f:
 ' "$manifest_file" "$warp_priv" "$warp_pub" "$warp_peer_pub" "$warp_v4" "$warp_v6" "$warp_reserved" "$warp_server" "$warp_port"
             log_info "Saved WARP credentials to $manifest_file"
         fi
+
+        # Synchronize protocol enable/disable flags if explicit or profile was set
+        local sync_awg="true"
+        if [[ "$ENABLE_AMNEZIA" == "0" || "$ENABLE_AMNEZIA" == "false" ]]; then
+            sync_awg="false"
+        fi
+        local sync_mtp="true"
+        if [[ "$ENABLE_MTPROTO" == "0" || "$ENABLE_MTPROTO" == "false" ]]; then
+            sync_mtp="false"
+        fi
+
+        run_python -c '
+import json, sys
+mf, awg_en, mtp_en, explicit_awg, explicit_mtp = sys.argv[1], (sys.argv[2] == "true"), (sys.argv[3] == "true"), (sys.argv[4] == "1"), (sys.argv[5] == "1")
+try:
+    with open(mf, "r", encoding="utf-8") as f:
+        m = json.load(f)
+    if "protocols" in m:
+        if explicit_awg and "amneziawg" in m["protocols"]:
+            m["protocols"]["amneziawg"]["enabled"] = awg_en
+        if explicit_mtp and "mtproto" in m["protocols"]:
+            m["protocols"]["mtproto"]["enabled"] = mtp_en
+    with open(mf, "w", encoding="utf-8") as f:
+        json.dump(m, f, indent=2)
+except Exception:
+    pass
+' "$manifest_file" "$sync_awg" "$sync_mtp" "${explicit_amnezia:-0}" "${explicit_mtproto:-0}" 2>/dev/null || true
 
         local has_mtproto=""
         has_mtproto=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('yes' if m.get('protocols',{}).get('mtproto') else 'no')" 2>/dev/null || echo "no")
@@ -742,6 +781,16 @@ except Exception:
         sub_enabled="true"
     fi
 
+    local awg_enabled="true"
+    if [[ "$ENABLE_AMNEZIA" == "0" || "$ENABLE_AMNEZIA" == "false" ]]; then
+        awg_enabled="false"
+    fi
+
+    local mtproto_enabled="true"
+    if [[ "$ENABLE_MTPROTO" == "0" || "$ENABLE_MTPROTO" == "false" ]]; then
+        mtproto_enabled="false"
+    fi
+
     local adguard_enabled="false"
     if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${VPN_ENABLE_ADGUARD:-0}" == "1" ]]; then
         adguard_enabled="true"
@@ -783,6 +832,15 @@ print(f"{priv_b64} {pub_b64} {hpk} {psk} {h1} {h2} {h3} {h4} {jc} 10 50 {s1} {s2
     local awg_priv awg_pub awg_hpk awg_psk awg_h1 awg_h2 awg_h3 awg_h4 awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4
     read -r awg_priv awg_pub awg_hpk awg_psk awg_h1 awg_h2 awg_h3 awg_h4 awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4 <<< "$awg_vals"
 
+    local warp_enabled="true"
+    if [[ "$WARP_PROFILE" == "disabled" ]]; then
+        warp_enabled="false"
+    fi
+    local block_torrents_bool="true"
+    if [[ "$BLOCK_TORRENTS" == "0" || "$BLOCK_TORRENTS" == "false" ]]; then
+        block_torrents_bool="false"
+    fi
+
     cat << EOF > "$manifest_file"
 {
   "version": "1.0.0",
@@ -816,7 +874,8 @@ print(f"{priv_b64} {pub_b64} {hpk} {psk} {h1} {h2} {h3} {h4} {jc} 10 50 {s1} {s2
       "obfs_password": "${hy2_obfs}"
     },
     "warp": {
-      "enabled": true,
+      "enabled": ${warp_enabled},
+      "profile": "${WARP_PROFILE}",
       "private_key": "${warp_priv}",
       "public_key": "${warp_pub}",
       "peer_public_key": "${warp_peer_pub}",
@@ -826,10 +885,11 @@ print(f"{priv_b64} {pub_b64} {hpk} {psk} {h1} {h2} {h3} {h4} {jc} 10 50 {s1} {s2
       ],
       "reserved": ${warp_reserved},
       "server": "${warp_server}",
-      "server_port": ${warp_port}
+      "server_port": ${warp_port},
+      "license_applied": ${warp_license_applied:-false}
     },
     "mtproto": {
-      "enabled": true,
+      "enabled": ${mtproto_enabled},
       "port": 8443,
       "secret": "${mtg_secret}",
       "domain": "${MTPROTO_DOMAIN}"
@@ -849,7 +909,7 @@ print(f"{priv_b64} {pub_b64} {hpk} {psk} {h1} {h2} {h3} {h4} {jc} 10 50 {s1} {s2
       "ss_key": "${ss_key}"
     },
     "amneziawg": {
-      "enabled": true,
+      "enabled": ${awg_enabled},
       "version": "3.1",
       "port": 48291,
       "private_key": "${awg_priv}",
@@ -893,6 +953,9 @@ print(f"{priv_b64} {pub_b64} {hpk} {psk} {h1} {h2} {h3} {h4} {jc} 10 50 {s1} {s2
     "doh_url": "https://${vpn_domain:-$server_ip}/dns-query",
     "username": "admin",
     "password": "${adguard_pwd}"
+  },
+  "security": {
+    "block_torrents": ${block_torrents_bool}
   }
 }
 EOF
@@ -1047,35 +1110,180 @@ EOF
 }
 
 setup_mtproto() {
-    log_info "Configuring MTProto Proxy (mtg v2)..."
     local manifest_file="$VPN_DIR/manifest.json"
-    local mtg_secret=""
-    local mtg_domain=""
+    local mtproto_en="true"
+    if [[ "$ENABLE_MTPROTO" == "0" || "$ENABLE_MTPROTO" == "false" ]]; then
+        mtproto_en="false"
+    elif [[ -f "$manifest_file" ]]; then
+        mtproto_en=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('protocols',{}).get('mtproto',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    if [[ "$mtproto_en" != "true" ]]; then
+        log_info "MTProto proxy is disabled by installation profile. Skipping configuration."
+        return 0
+    fi
+
+    log_info "Configuring MTProto Proxy (Telemt v3)..."
+    local mtp_secret=""
+    local mtp_domain=""
+    local mtp_port="8443"
     if [[ -f "$manifest_file" ]]; then
-        mtg_secret=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('mtproto',{}).get('secret',''))" 2>/dev/null || true)
-        mtg_domain=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('mtproto',{}).get('domain',''))" 2>/dev/null || true)
+        mtp_secret=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('mtproto',{}).get('secret',''))" 2>/dev/null || true)
+        mtp_domain=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('mtproto',{}).get('domain',''))" 2>/dev/null || true)
+        mtp_port=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('protocols',{}).get('mtproto',{}).get('port', 8443))" 2>/dev/null || echo "8443")
     fi
-    if [[ -z "$mtg_secret" ]]; then
-        mtg_secret=$(generate_mtproto_secret "${mtg_domain:-$MTPROTO_DOMAIN}")
+    if [[ -z "$mtp_domain" ]]; then
+        mtp_domain="$MTPROTO_DOMAIN"
+    fi
+    if [[ -z "$mtp_secret" ]]; then
+        mtp_secret=$(generate_mtproto_secret "$mtp_domain")
     fi
 
-    local server_ip="${SERVER_IP:-}"
-    if [[ -z "$server_ip" && -f "$manifest_file" ]]; then
-        server_ip=$(get_json_val "ipv4" "$manifest_file" || true)
+    local template_file=""
+    if [[ -f "${VPN_DIR}/templates/telemt.toml.template" ]]; then
+        template_file="${VPN_DIR}/templates/telemt.toml.template"
+    elif [[ -f "${REPO_ROOT}/templates/telemt.toml.template" ]]; then
+        template_file="${REPO_ROOT}/templates/telemt.toml.template"
     fi
 
-    local mtg_bind="0.0.0.0:8443"
-    if [[ -n "$server_ip" && "$server_ip" != "127.0.0.1" ]]; then
-        mtg_bind="${server_ip}:8443"
-    fi
+    mkdir -p "$VPN_DIR/telemt"
+    chmod 755 "$VPN_DIR/telemt"
+    local conf_file="$VPN_DIR/telemt/config.toml"
+
+    run_python -c '
+import sys
+
+manifest_file, template_path, conf_path, default_secret, default_domain, default_port = sys.argv[1:7]
+secret = default_secret
+domain = default_domain
+port = str(default_port)
+
+try:
+    with open(manifest_file, "r", encoding="utf-8") as f:
+        import json
+        m = json.load(f)
+        proto = m.get("protocols", {}).get("mtproto", {})
+        secret = proto.get("secret") or secret
+        domain = proto.get("domain") or domain
+        port = str(proto.get("port") or port)
+except Exception:
+    pass
+
+raw_secret = secret
+if raw_secret.startswith("ee") and len(raw_secret) >= 34:
+    raw_secret = raw_secret[2:34]
+elif len(raw_secret) > 32:
+    raw_secret = raw_secret[:32]
+
+content = ""
+if template_path:
+    try:
+        with open(template_path, "r", encoding="utf-8") as tf:
+            content = tf.read()
+    except Exception:
+        content = ""
+
+if not content:
+    content = """[general]
+use_middle_proxy = true
+log_level = "normal"
+
+[general.modes]
+classic = false
+secure = false
+tls = true
+
+[general.links]
+show = "*"
+public_port = __PORT__
+
+[server]
+port = __PORT__
+
+[server.api]
+enabled = false
+
+[[server.listeners]]
+ip = "0.0.0.0"
+
+[censorship]
+tls_domain = "__DOMAIN__"
+mask = true
+tls_emulation = false
+
+[access.users]
+tguser = "__RAW_SECRET__"
+"""
+
+content = content.replace("__PORT__", port)
+content = content.replace("__DOMAIN__", domain)
+content = content.replace("__RAW_SECRET__", raw_secret)
+
+with open(conf_path, "w", encoding="utf-8") as f:
+    f.write(content)
+' "$manifest_file" "$template_file" "$conf_file" "$mtp_secret" "$mtp_domain" "$mtp_port"
+
+    chmod 644 "$conf_file"
+    log_info "Rendered Telemt configuration to $conf_file (domain: $mtp_domain, port: $mtp_port)"
 
     local env_file="$VPN_DIR/.env"
-    cat << EOF > "$env_file"
-MTG_BIND_TO=${mtg_bind}
-MTG_SECRET=${mtg_secret}
-EOF
-    chmod 600 "$env_file"
-    log_info "Saved MTProto environment to $env_file"
+    if [[ -f "$env_file" ]]; then
+        sed -i.bak "/^MTG_/d" "$env_file" 2>/dev/null && rm -f "${env_file}.bak"
+    fi
+}
+
+setup_compose_env() {
+    local env_file="$VPN_DIR/.env"
+    local active_profiles=()
+
+    local awg_en="true"
+    if [[ "$ENABLE_AMNEZIA" == "0" || "$ENABLE_AMNEZIA" == "false" ]]; then
+        awg_en="false"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        awg_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols',{}).get('amneziawg',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    local mtp_en="true"
+    if [[ "$ENABLE_MTPROTO" == "0" || "$ENABLE_MTPROTO" == "false" ]]; then
+        mtp_en="false"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        mtp_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols',{}).get('mtproto',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    local adg_en="false"
+    if [[ "$ENABLE_ADGUARD" == "1" || "$ENABLE_ADGUARD" == "true" ]]; then
+        adg_en="true"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        adg_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('adguard',{}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+    fi
+
+    if [[ "$awg_en" == "true" ]]; then
+        active_profiles+=("amnezia")
+        active_profiles+=("full")
+    fi
+    if [[ "$mtp_en" == "true" ]]; then
+        active_profiles+=("mtproto")
+        if [[ ! " ${active_profiles[*]} " =~ " full " ]]; then
+            active_profiles+=("full")
+        fi
+    fi
+    if [[ "$adg_en" == "true" ]]; then
+        active_profiles+=("adguard")
+        if [[ "$awg_en" != "true" && "$mtp_en" != "true" ]]; then
+            active_profiles+=("singbox-adguard")
+        fi
+    fi
+
+    local prof_str
+    prof_str=$(printf "%s\n" "${active_profiles[@]}" | sort -u | tr '\n' ',' | sed 's/,$//')
+
+    touch "$env_file"
+    if grep -q "^COMPOSE_PROFILES=" "$env_file" 2>/dev/null; then
+        sed -i.bak "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=${prof_str}|" "$env_file" && rm -f "${env_file}.bak"
+    else
+        echo "COMPOSE_PROFILES=${prof_str}" >> "$env_file"
+    fi
+    chmod 600 "$env_file" 2>/dev/null || true
 }
 
 setup_adguard() {
@@ -1119,12 +1327,18 @@ setup_adguard() {
             adg_pwd="admin-secret-pass"
         fi
 
+        local awg_is_active="false"
+        if [[ -f "$VPN_DIR/manifest.json" ]]; then
+            awg_is_active=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols', {}).get('amneziawg', {}).get('enabled', False) else 'false')" 2>/dev/null || echo "false")
+        fi
+
         run_python -c '
 import sys
 template_path = sys.argv[1]
 conf_path = sys.argv[2]
 pwd = sys.argv[3]
 protection_val = sys.argv[4]
+awg_active = (sys.argv[5].lower() == "true") if len(sys.argv) > 5 else True
 try:
     import bcrypt
     pwd_hash = bcrypt.hashpw(pwd.encode("utf-8"), bcrypt.gensalt(10)).decode("utf-8")
@@ -1135,21 +1349,16 @@ with open(template_path, "r", encoding="utf-8") as f:
     content = f.read()
 content = content.replace("__ADGUARD_PASSWORD_HASH__", pwd_hash)
 content = content.replace("__ADGUARD_PROTECTION_ENABLED__", protection_val)
+if not awg_active:
+    content = content.replace("    - 10.8.0.1\n", "").replace("    - 10.8.0.1", "")
 with open(conf_path, "w", encoding="utf-8") as f:
     f.write(content)
-' "$template_file" "$conf_file" "$adg_pwd" "$filt_val"
+' "$template_file" "$conf_file" "$adg_pwd" "$filt_val" "$awg_is_active"
         chmod 600 "$conf_file"
-        log_info "Rendered AdGuard Home configuration to $conf_file (filtering: $filt_val)"
+        log_info "Rendered AdGuard Home configuration to $conf_file (filtering: $filt_val, awg_bind: $awg_is_active)"
     fi
 
-    local env_file="$VPN_DIR/.env"
-    if [[ -f "$env_file" ]]; then
-        if ! grep -q "COMPOSE_PROFILES" "$env_file"; then
-            echo "COMPOSE_PROFILES=adguard" >> "$env_file"
-        fi
-    else
-        echo "COMPOSE_PROFILES=adguard" > "$env_file"
-    fi
+    setup_compose_env
 }
 
 render_singbox_config() {
@@ -1242,7 +1451,41 @@ try:
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
+    # 1. Customise WARP profile
+    warp_meta = mf.get("protocols", {}).get("warp", {})
+    warp_profile = warp_meta.get("profile", "ai")
+    warp_enabled = warp_meta.get("enabled", True) if warp_profile != "disabled" else False
+
+    if not warp_enabled or warp_profile == "disabled":
+        cfg["endpoints"] = [ep for ep in cfg.get("endpoints", []) if ep.get("tag") != "warp-out"]
+        cfg["outbounds"] = [ob for ob in cfg.get("outbounds", []) if ob.get("tag") != "warp-failover"]
+        for r in cfg.get("route", {}).get("rules", []):
+            if r.get("outbound") == "warp-failover":
+                r["outbound"] = "direct"
+        cfg.get("route", {})["final"] = "direct"
+    elif warp_profile == "full":
+        cfg.get("route", {})["final"] = "warp-failover"
+        filtered_rules = []
+        for r in cfg.get("route", {}).get("rules", []):
+            if r.get("rule_set") == ["geosite-google"] and r.get("outbound") == "direct":
+                continue
+            if r.get("domain_suffix") == [".cloudflare.com"] and r.get("outbound") == "direct":
+                continue
+            filtered_rules.append(r)
+        cfg["route"]["rules"] = filtered_rules
+    else:
+        cfg.get("route", {})["final"] = "direct"
+
+    # 2. Customise BitTorrent Policy
+    sec = mf.get("security", {})
+    block_torrents = sec.get("block_torrents", True)
+    for r in cfg.get("route", {}).get("rules", []):
+        if r.get("protocol") == "bittorrent":
+            r["outbound"] = "block" if block_torrents else "direct"
+
+    # 3. Customise DNS Engine
     adg_en = mf.get("adguard", {}).get("enabled", False)
+    awg_en = mf.get("protocols", {}).get("amneziawg", {}).get("enabled", False)
     if not adg_en:
         inbounds = cfg.get("inbounds", [])
         if not any(i.get("tag") == "dns-in" for i in inbounds):
@@ -1252,12 +1495,13 @@ try:
                 "listen": "127.0.0.1",
                 "listen_port": 53
             })
-            inbounds.insert(1, {
-                "type": "dns",
-                "tag": "dns-awg-in",
-                "listen": "10.8.0.1",
-                "listen_port": 53
-            })
+            if awg_en:
+                inbounds.insert(1, {
+                    "type": "dns",
+                    "tag": "dns-awg-in",
+                    "listen": "10.8.0.1",
+                    "listen_port": 53
+                })
         cfg["dns"] = {
             "servers": [
                 {"tag": "dns-remote", "type": "tls", "server": "1.1.1.1"},
@@ -1287,11 +1531,23 @@ except Exception:
 }
 
 render_awg_config() {
+    local manifest_file="$VPN_DIR/manifest.json"
+    local awg_en="true"
+    if [[ "$ENABLE_AMNEZIA" == "0" || "$ENABLE_AMNEZIA" == "false" ]]; then
+        awg_en="false"
+    elif [[ -f "$manifest_file" ]]; then
+        awg_en=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('protocols',{}).get('amneziawg',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    if [[ "$awg_en" != "true" ]]; then
+        log_info "AmneziaWG is disabled by installation profile. Skipping awg0.conf generation."
+        return 0
+    fi
+
     log_info "Rendering AmneziaWG configuration..."
     local awg_dir="$VPN_DIR/awg"
     mkdir -p "$awg_dir"
     local awg_conf="$awg_dir/awg0.conf"
-    local manifest_file="$VPN_DIR/manifest.json"
     local users_file="$VPN_DIR/users.json"
 
     if [[ ! -f "$manifest_file" ]]; then
@@ -1419,12 +1675,63 @@ start_services() {
 
     log_info "Starting services via Docker Compose..."
     cd "$VPN_DIR"
-    if [[ "$ENABLE_ADGUARD" == "true" ]]; then
-        docker compose --profile adguard up -d --remove-orphans
-    else
-        docker compose up -d --remove-orphans
+    setup_compose_env
+
+    local compose_args=()
+    local awg_en="true"
+    if [[ "$ENABLE_AMNEZIA" == "0" || "$ENABLE_AMNEZIA" == "false" ]]; then
+        awg_en="false"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        awg_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols',{}).get('amneziawg',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
     fi
+
+    local mtp_en="true"
+    if [[ "$ENABLE_MTPROTO" == "0" || "$ENABLE_MTPROTO" == "false" ]]; then
+        mtp_en="false"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        mtp_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols',{}).get('mtproto',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    local adg_en="false"
+    if [[ "$ENABLE_ADGUARD" == "1" || "$ENABLE_ADGUARD" == "true" ]]; then
+        adg_en="true"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        adg_en=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('adguard',{}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+    fi
+
+    if [[ "$awg_en" == "true" ]]; then
+        compose_args+=(--profile amnezia)
+    fi
+    if [[ "$mtp_en" == "true" ]]; then
+        compose_args+=(--profile mtproto)
+    fi
+    if [[ "$adg_en" == "true" ]]; then
+        compose_args+=(--profile adguard)
+    fi
+
+    docker compose "${compose_args[@]}" up -d --remove-orphans
     docker compose kill -s HUP sing-box 2>/dev/null || docker compose restart sing-box 2>/dev/null || true
+
+    local watchdog_svc="${VPN_DIR}/templates/warp-watchdog.service"
+    local watchdog_tmr="${VPN_DIR}/templates/warp-watchdog.timer"
+    if [[ -f "$watchdog_svc" && -f "$watchdog_tmr" && -d "/etc/systemd/system" ]]; then
+        cp -f "$watchdog_svc" /etc/systemd/system/warp-watchdog.service
+        cp -f "$watchdog_tmr" /etc/systemd/system/warp-watchdog.timer
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload 2>/dev/null || true
+            local w_prof="ai"
+            if [[ -f "$VPN_DIR/manifest.json" ]]; then
+                w_prof=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print(m.get('protocols',{}).get('warp',{}).get('profile','ai'))" 2>/dev/null || echo "ai")
+            fi
+            if [[ "$w_prof" != "disabled" ]]; then
+                systemctl enable --now warp-watchdog.timer 2>/dev/null || true
+                log_info "Cloudflare WARP watchdog timer enabled and started."
+            else
+                systemctl stop warp-watchdog.timer 2>/dev/null || true
+                systemctl disable warp-watchdog.timer 2>/dev/null || true
+            fi
+        fi
+    fi
 
     log_info "Verifying open ports (80/TCP, 443/TCP, 443/UDP, 8443/TCP)..."
     sleep 2
@@ -1468,47 +1775,176 @@ take_baseline_snapshot() {
 }
 
 main() {
+    INSTALL_PROFILE="${INSTALL_PROFILE:-full}"
     ENABLE_SUB_WEB="${ENABLE_SUB_WEB:-0}"
     ENABLE_ADGUARD="${ENABLE_ADGUARD:-0}"
     ADGUARD_FILTERING="${ADGUARD_FILTERING:-1}"
+    ENABLE_AMNEZIA="${ENABLE_AMNEZIA:-1}"
+    ENABLE_MTPROTO="${ENABLE_MTPROTO:-1}"
     ROLLBACK_BASELINE="${ROLLBACK_BASELINE:-0}"
     SKIP_ASSERTIONS="${SKIP_ASSERTIONS:-0}"
     local rollback_target="latest"
+    local explicit_amnezia=""
+    local explicit_mtproto=""
+    local explicit_adguard=""
 
-    for arg in "$@"; do
-        case "$arg" in
+    WARP_PROFILE="${WARP_PROFILE:-ai}"
+    WARP_LICENSE_KEY="${WARP_LICENSE_KEY:-}"
+    BLOCK_TORRENTS="${BLOCK_TORRENTS:-1}"
+
+    if [[ "${WITHOUT_AMNEZIA:-0}" == "1" || "${WITHOUT_AMNEZIA:-false}" == "true" ]]; then
+        ENABLE_AMNEZIA=0
+        explicit_amnezia=1
+    fi
+    if [[ "${WITHOUT_MTPROTO:-0}" == "1" || "${WITHOUT_MTPROTO:-false}" == "true" ]]; then
+        ENABLE_MTPROTO=0
+        explicit_mtproto=1
+    fi
+    if [[ "${ENABLE_ADGUARD:-0}" == "1" || "${ENABLE_ADGUARD:-false}" == "true" ]]; then
+        explicit_adguard=1
+    fi
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --warp-profile)
+                WARP_PROFILE="$2"
+                shift 2
+                ;;
+            --warp-profile=*)
+                WARP_PROFILE="${1#*=}"
+                shift
+                ;;
+            --without-warp|--no-warp)
+                WARP_PROFILE="disabled"
+                shift
+                ;;
+            --warp-license-key)
+                WARP_LICENSE_KEY="$2"
+                shift 2
+                ;;
+            --warp-license-key=*)
+                WARP_LICENSE_KEY="${1#*=}"
+                shift
+                ;;
+            --allow-torrents|--with-torrents)
+                BLOCK_TORRENTS=0
+                shift
+                ;;
+            --block-torrents|--no-torrents)
+                BLOCK_TORRENTS=1
+                shift
+                ;;
+            --profile)
+                INSTALL_PROFILE="$2"
+                shift 2
+                ;;
+            --profile=*)
+                INSTALL_PROFILE="${1#*=}"
+                shift
+                ;;
+            --without-amnezia|--no-amnezia)
+                ENABLE_AMNEZIA=0
+                explicit_amnezia=1
+                shift
+                ;;
+            --with-amnezia)
+                ENABLE_AMNEZIA=1
+                explicit_amnezia=1
+                shift
+                ;;
+            --without-mtproto|--no-mtproto)
+                ENABLE_MTPROTO=0
+                explicit_mtproto=1
+                shift
+                ;;
+            --with-mtproto)
+                ENABLE_MTPROTO=1
+                explicit_mtproto=1
+                shift
+                ;;
+            --enable-adguard|--with-adguard)
+                ENABLE_ADGUARD=1
+                explicit_adguard=1
+                shift
+                ;;
+            --without-adguard|--no-adguard)
+                ENABLE_ADGUARD=0
+                explicit_adguard=1
+                shift
+                ;;
             --enable-sub-web)
                 ENABLE_SUB_WEB=1
-                ;;
-            --enable-adguard)
-                ENABLE_ADGUARD=1
+                shift
                 ;;
             --no-filter|--without-filtering)
                 ADGUARD_FILTERING=0
+                shift
                 ;;
-            --dns-engine=*)
-                local eng="${arg#*=}"
+            --dns-engine)
+                local eng="$2"
                 if [[ "$eng" == "adguard" ]]; then
                     ENABLE_ADGUARD=1
+                    explicit_adguard=1
                 else
                     ENABLE_ADGUARD=0
+                    explicit_adguard=1
                 fi
+                shift 2
+                ;;
+            --dns-engine=*)
+                local eng="${1#*=}"
+                if [[ "$eng" == "adguard" ]]; then
+                    ENABLE_ADGUARD=1
+                    explicit_adguard=1
+                else
+                    ENABLE_ADGUARD=0
+                    explicit_adguard=1
+                fi
+                shift
                 ;;
             --rollback|-r)
                 ROLLBACK_BASELINE=1
+                shift
                 ;;
             --rollback=*)
                 ROLLBACK_BASELINE=1
-                rollback_target="${arg#*=}"
+                rollback_target="${1#*=}"
+                shift
                 ;;
             --verbose|-v)
                 VERBOSE=1
+                shift
                 ;;
             --skip-assertions)
                 SKIP_ASSERTIONS=1
+                shift
+                ;;
+            *)
+                shift
                 ;;
         esac
     done
+
+    case "$INSTALL_PROFILE" in
+        singbox-adguard)
+            [[ -z "$explicit_amnezia" ]] && ENABLE_AMNEZIA=0
+            [[ -z "$explicit_mtproto" ]] && ENABLE_MTPROTO=0
+            [[ -z "$explicit_adguard" ]] && ENABLE_ADGUARD=1
+            ;;
+        singbox-only)
+            [[ -z "$explicit_amnezia" ]] && ENABLE_AMNEZIA=0
+            [[ -z "$explicit_mtproto" ]] && ENABLE_MTPROTO=0
+            [[ -z "$explicit_adguard" ]] && ENABLE_ADGUARD=0
+            ;;
+        full)
+            [[ -z "$explicit_amnezia" ]] && ENABLE_AMNEZIA=1
+            [[ -z "$explicit_mtproto" ]] && ENABLE_MTPROTO=1
+            ;;
+        *)
+            log_warn "Unknown installation profile '$INSTALL_PROFILE'. Falling back to 'full'."
+            INSTALL_PROFILE="full"
+            ;;
+    esac
 
     if [[ "$ROLLBACK_BASELINE" == "1" ]]; then
         local b_script=""
@@ -1526,6 +1962,7 @@ main() {
     fi
 
     log_info "Starting VPN Installer bootstrap..."
+    log_info "Active installation profile: ${INSTALL_PROFILE} (AmneziaWG: ${ENABLE_AMNEZIA}, MTProto: ${ENABLE_MTPROTO}, AdGuard: ${ENABLE_ADGUARD})"
     log_info "Logging detailed installation output to ${INSTALL_LOG}"
     check_root
     check_os
@@ -1556,20 +1993,67 @@ main() {
         "${REPO_ROOT}/scripts/user-sync.sh" 2>/dev/null || true
     fi
     assert_step "Sing-Box Config Schema" '[[ -f "$VPN_DIR/config.json" && -s "$VPN_DIR/config.json" ]]' 'config.json missing or empty.'
-    assert_step "AmneziaWG Configuration" '[[ -f "$VPN_DIR/awg/awg0.conf" && -s "$VPN_DIR/awg/awg0.conf" ]]' 'awg0.conf missing or empty.'
+
+    local awg_is_active="true"
+    if [[ "$ENABLE_AMNEZIA" == "0" || "$ENABLE_AMNEZIA" == "false" ]]; then
+        awg_is_active="false"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        awg_is_active=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols',{}).get('amneziawg',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    local mtp_is_active="true"
+    if [[ "$ENABLE_MTPROTO" == "0" || "$ENABLE_MTPROTO" == "false" ]]; then
+        mtp_is_active="false"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        mtp_is_active=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('protocols',{}).get('mtproto',{}).get('enabled', True) else 'false')" 2>/dev/null || echo "true")
+    fi
+
+    local adg_is_active="false"
+    if [[ "$ENABLE_ADGUARD" == "1" || "$ENABLE_ADGUARD" == "true" ]]; then
+        adg_is_active="true"
+    elif [[ -f "$VPN_DIR/manifest.json" ]]; then
+        adg_is_active=$(run_python -c "import json; m=json.load(open('$VPN_DIR/manifest.json')); print('true' if m.get('adguard',{}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+    fi
+
+    if [[ "$awg_is_active" == "true" ]]; then
+        assert_step "AmneziaWG Configuration" '[[ -f "$VPN_DIR/awg/awg0.conf" && -s "$VPN_DIR/awg/awg0.conf" ]]' 'awg0.conf missing or empty.'
+    fi
 
     configure_firewall
     if [[ "$SKIP_ASSERTIONS" != "1" && "${SKIP_FIREWALL:-0}" != "1" && "$(id -u)" -eq 0 ]]; then
         assert_step "IPv4 Forwarding" '[[ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 1)" == "1" ]]' 'Kernel net.ipv4.ip_forward is disabled.'
-        if command -v iptables >/dev/null 2>&1; then
-            assert_step "Firewall Forward Rules" 'iptables -C FORWARD -s 10.8.0.0/16 -j ACCEPT 2>/dev/null || iptables -L FORWARD -n 2>/dev/null | grep -q "10.8.0.0/16"' 'iptables FORWARD rule for 10.8.0.0/16 is not active.'
+        if [[ "$awg_is_active" == "true" ]]; then
+            if command -v iptables >/dev/null 2>&1; then
+                assert_step "Firewall Forward Rules" 'iptables -C FORWARD -s 10.8.0.0/16 -j ACCEPT 2>/dev/null || iptables -L FORWARD -n 2>/dev/null | grep -q "10.8.0.0/16"' 'iptables FORWARD rule for 10.8.0.0/16 is not active.'
+            fi
         fi
     fi
 
     start_services
     if [[ "$SKIP_ASSERTIONS" != "1" && "$SKIP_CONTAINER_START" != "1" ]]; then
-        assert_step "Core Containers Running" 'docker inspect -f "{{.State.Running}}" sing-box-vpn 2>/dev/null | grep -q true && docker inspect -f "{{.State.Running}}" amneziawg 2>/dev/null | grep -q true' 'Core containers sing-box or amneziawg are not running.'
-        assert_step "Listening VPN Ports" 'ss -tulpn 2>/dev/null | grep -E ":(443|2083|8443|48291)\b" >/dev/null' 'Expected ports (443, 2083, 8443, 48291) are not listening.'
+        local core_check='docker inspect -f "{{.State.Running}}" sing-box-vpn 2>/dev/null | grep -q true'
+        if [[ "$awg_is_active" == "true" ]]; then
+            core_check+=' && (docker inspect -f "{{.State.Running}}" amnezia-awg2 2>/dev/null | grep -q true || docker inspect -f "{{.State.Running}}" amneziawg 2>/dev/null | grep -q true)'
+        fi
+        if [[ "$adg_is_active" == "true" ]]; then
+            core_check+=' && docker inspect -f "{{.State.Running}}" adguardhome 2>/dev/null | grep -q true'
+        fi
+        if [[ "$mtp_is_active" == "true" ]]; then
+            core_check+=' && docker inspect -f "{{.State.Running}}" mtproto-proxy 2>/dev/null | grep -q true'
+        fi
+        assert_step "Core Containers Running" "$core_check" 'Required containers are not running.'
+
+        local port_pattern="443|2083"
+        if [[ "$mtp_is_active" == "true" ]]; then
+            port_pattern+="|8443"
+        fi
+        if [[ "$awg_is_active" == "true" ]]; then
+            port_pattern+="|48291"
+        fi
+        if [[ "$adg_is_active" == "true" ]]; then
+            port_pattern+="|53"
+        fi
+        assert_step "Listening VPN Ports" "ss -tulpn 2>/dev/null | grep -E ':($port_pattern)\\b' >/dev/null" 'Expected VPN ports are not listening.'
     fi
 
     log_info "All installation steps and post-flight assertions passed successfully!"

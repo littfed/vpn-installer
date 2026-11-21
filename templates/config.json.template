@@ -160,6 +160,17 @@
     {
       "type": "block",
       "tag": "block"
+    },
+    {
+      "type": "urltest",
+      "tag": "warp-failover",
+      "outbounds": [
+        "warp-out",
+        "direct"
+      ],
+      "url": "https://api.openai.com",
+      "interval": "3m",
+      "tolerance": 50
     }
   ],
   "route": {
@@ -204,22 +215,53 @@
       },
       {
         "domain": [
+          "connectivitycheck.gstatic.com",
+          "cp.cloudflare.com",
+          "msftconnecttest.com",
+          "captive.apple.com"
+        ],
+        "domain_suffix": [
+          "connectivitycheck.gstatic.com"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain": [
+          "gemini.google.com",
+          "aistudio.google.com",
+          "notebooklm.google.com",
+          "generativelanguage.googleapis.com",
+          "alkalimining-pa.googleapis.com",
+          "proactivebackend-pa.googleapis.com",
+          "makersuite.google.com",
+          "deepmind.google",
+          "deepmind.com"
+        ],
+        "outbound": "warp-failover"
+      },
+      {
+        "rule_set": [
+          "geosite-openai",
+          "geosite-anthropic",
+          "geosite-cursor"
+        ],
+        "outbound": "warp-failover"
+      },
+      {
+        "rule_set": [
+          "geosite-google"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain": [
           "cloudflare.com",
           "www.cloudflare.com"
         ],
         "domain_suffix": [
           ".cloudflare.com"
         ],
-        "outbound": "warp-out"
-      },
-      {
-        "rule_set": [
-          "geosite-openai",
-          "geosite-anthropic",
-          "geosite-google",
-          "geosite-cursor"
-        ],
-        "outbound": "warp-out"
+        "outbound": "direct"
       },
       {
         "ip_is_private": true,

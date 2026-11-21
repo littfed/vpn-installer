@@ -32,9 +32,9 @@ KNOWN_SERVICES = [
     {
         "service": "mtproto",
         "container": "mtproto-proxy",
-        "image": "nineseconds/mtg:2",
-        "ver_cmd": "/mtg --version 2>/dev/null || /mtg -v 2>/dev/null || docker inspect --format '{{index .Config.Labels \"org.opencontainers.image.version\"}}' mtproto-proxy",
-        "ver_parser": lambda out: out.splitlines()[0] if out else "mtg v2"
+        "image": "ghcr.io/telemt/telemt:latest",
+        "ver_cmd": "/app/telemt --version 2>/dev/null || docker inspect --format '{{index .Config.Labels \"org.opencontainers.image.version\"}}' mtproto-proxy",
+        "ver_parser": lambda out: out.splitlines()[0] if out else "telemt"
     },
     {
         "service": "caddy",

@@ -72,6 +72,10 @@ _Avoid_: Subnet stripping, IP masking
 A client-side or node-side REST/WebSocket control protocol (`clash_api` in Sing-box) exposing real-time connection inspection, RTT delay benchmarking, log streams, and live proxy group switching without service restart.
 _Avoid_: Remote desktop, VPN management, admin backend
 
+**Telemt (MTProto Proxy)**:
+A high-performance Rust implementation of the Telegram MTProto proxy with Fake-TLS obfuscation and Telegram Middle Proxy pool relaying, providing resilient, native client access under strict DPI filtering.
+_Avoid_: MTG, Telegram bot proxy, TG socks
+
 **Web Dashboard**:
 An autonomous web interface (e.g. Metacubexd, Yacd) connected to the Remote Management API, providing visual routing telemetry and one-click node switching.
 _Avoid_: Admin panel, web console

@@ -46,9 +46,9 @@ def test_version_parsers():
     assert "1.14.4" in services["sing-box"]["ver_parser"](sb_out)
 
     # mtproto
-    mtg_out = "v2.3.0\ncommit abc"
-    assert services["mtproto"]["ver_parser"](mtg_out) == "v2.3.0"
-    assert services["mtproto"]["ver_parser"]("") == "mtg v2"
+    telemt_out = "telemt 3.5.17\ncommit abc"
+    assert "3.5.17" in services["mtproto"]["ver_parser"](telemt_out)
+    assert services["mtproto"]["ver_parser"]("") == "telemt"
 
     # caddy
     caddy_out = "v2.11.9 h1:12345\nother"
