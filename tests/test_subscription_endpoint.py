@@ -548,3 +548,54 @@ class TestSubscriptionEndpoint:
         cfg4 = json.loads(sub_server.build_singbox_json(manifest, user, api_port="invalid"))
         assert cfg4["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
 
+    def test_happ_client_excludes_tuic_and_shadowtls(self):
+        """HAPP client (Xray-based) must only receive VLESS Reality and Hysteria 2, without TUIC or ShadowTLS."""
+        import base64
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        manifest = {
+            "nodes": [
+                {
+                    "name": "Node-Test",
+                    "ip": "198.51.100.1",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "pub1", "short_id": "sid1", "sni": "gateway.icloud.com"},
+                        "hysteria2": {"enabled": True, "port": 443, "obfs_password": "obfs", "sni": "gateway.icloud.com"},
+                        "tuic": {"enabled": True, "port": 8443},
+                        "shadowtls": {"enabled": True, "port": 2083, "password": "pwd", "ss_key": "key", "decoy_sni": "gateway.icloud.com"}
+                    }
+                }
+            ]
+        }
+        user = {
+            "name": "happuser",
+            "uuid": "abcdef01-2345-6789-abcd-ef0123456789",
+            "password": "secretpassword",
+            "sub_token": "token123"
+        }
+
+        # Standard client: receives all 4 protocols
+        b64_standard = sub_server.build_base64_uris(manifest, user, is_happ=False)
+        lines_std = [line for line in base64.b64decode(b64_standard).decode("utf-8").splitlines() if line.strip()]
+        assert any(l.startswith("vless://") for l in lines_std)
+        assert any(l.startswith("hysteria2://") for l in lines_std)
+        assert any(l.startswith("tuic://") for l in lines_std)
+        assert any(l.startswith("ss://") for l in lines_std)
+        assert len(lines_std) == 4
+
+        # HAPP client: receives ONLY vless:// and hysteria2://
+        b64_happ = sub_server.build_base64_uris(manifest, user, is_happ=True)
+        lines_happ = [line for line in base64.b64decode(b64_happ).decode("utf-8").splitlines() if line.strip()]
+        assert any(l.startswith("vless://") for l in lines_happ)
+        assert any(l.startswith("hysteria2://") for l in lines_happ)
+        assert not any(l.startswith("tuic://") for l in lines_happ)
+        assert not any(l.startswith("ss://") for l in lines_happ)
+        assert len(lines_happ) == 2
+
+

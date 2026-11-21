@@ -56,12 +56,13 @@ if os.path.exists(users_file):
         sys.exit(f"Error reading {users_file}: {e}")
 
 # Load base config
+m = {}
 server_domain = ""
 if os.path.exists(manifest_file):
     try:
         with open(manifest_file, "r", encoding="utf-8") as mf:
-            m_data = json.load(mf)
-            server_domain = m_data.get("server", {}).get("domain", "")
+            m = json.load(mf)
+            server_domain = m.get("server", {}).get("domain", "")
     except Exception:
         pass
 if not server_domain:
@@ -73,36 +74,34 @@ if os.path.exists(config_file):
 elif os.path.exists(template_file):
     with open(template_file, "r", encoding="utf-8") as f:
         t_text = f.read()
-    if os.path.exists(manifest_file):
-        with open(manifest_file, "r", encoding="utf-8") as mf:
-            m = json.load(mf)
-            node_uuid = m.get("node_uuid", "")
-            reality = m.get("protocols", {}).get("vless_reality", {})
-            hy2 = m.get("protocols", {}).get("hysteria2", {})
-            warp = m.get("protocols", {}).get("warp", {})
-            reality_sni = server_domain if server_domain else reality.get("sni", "")
-            reality_handshake = reality.get("handshake", {})
-            handshake_server = "127.0.0.1" if server_domain else reality_handshake.get("server", reality_sni)
-            handshake_port = str(8444 if server_domain else reality_handshake.get("server_port", 443))
-            t_text = t_text.replace("__NODE_UUID__", node_uuid)
-            t_text = t_text.replace("__REALITY_SNI__", reality_sni)
-            t_text = t_text.replace("__REALITY_HANDSHAKE_SERVER__", handshake_server)
-            t_text = t_text.replace("__REALITY_HANDSHAKE_PORT__", handshake_port)
-            t_text = t_text.replace("__REALITY_PRIVATE_KEY__", reality.get("private_key", ""))
-            t_text = t_text.replace("__REALITY_SHORT_ID__", reality.get("short_id", ""))
-            t_text = t_text.replace("__HYSTERIA2_PASSWORD__", hy2.get("password", ""))
-            t_text = t_text.replace("__HYSTERIA2_OBFS_PASSWORD__", hy2.get("obfs_password", ""))
-            t_text = t_text.replace("__WARP_LOCAL_IPV4__", warp.get("local_address", ["172.16.0.2/32"])[0])
-            t_text = t_text.replace("__WARP_LOCAL_IPV6__", warp.get("local_address", ["", "2606:4700:110:8fbb:bdf2:a2f6:a188:94d6/128"])[1])
-            t_text = t_text.replace("__WARP_PRIVATE_KEY__", warp.get("private_key", ""))
-            t_text = t_text.replace("__WARP_PEER_PUBLIC_KEY__", warp.get("peer_public_key", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="))
-            t_text = t_text.replace("__WARP_RESERVED__", json.dumps(warp.get("reserved", [0, 0, 0])))
-            t_text = t_text.replace("__WARP_SERVER__", warp.get("server", "162.159.192.1"))
-            t_text = t_text.replace("__WARP_PORT__", str(warp.get("server_port", 2408)))
-            stls = m.get("protocols", {}).get("shadowtls", {})
-            t_text = t_text.replace("__SHADOWTLS_PASSWORD__", stls.get("password", ""))
-            t_text = t_text.replace("__SHADOWTLS_DECOY_SERVER__", stls.get("decoy_sni", "gateway.icloud.com"))
-            t_text = t_text.replace("__SS_2022_KEY__", stls.get("ss_key", ""))
+    if m:
+        node_uuid = m.get("node_uuid", "")
+        reality = m.get("protocols", {}).get("vless_reality", {})
+        hy2 = m.get("protocols", {}).get("hysteria2", {})
+        warp = m.get("protocols", {}).get("warp", {})
+        reality_sni = server_domain if server_domain else reality.get("sni", "")
+        reality_handshake = reality.get("handshake", {})
+        handshake_server = "127.0.0.1" if server_domain else reality_handshake.get("server", reality_sni)
+        handshake_port = str(8444 if server_domain else reality_handshake.get("server_port", 443))
+        t_text = t_text.replace("__NODE_UUID__", node_uuid)
+        t_text = t_text.replace("__REALITY_SNI__", reality_sni)
+        t_text = t_text.replace("__REALITY_HANDSHAKE_SERVER__", handshake_server)
+        t_text = t_text.replace("__REALITY_HANDSHAKE_PORT__", handshake_port)
+        t_text = t_text.replace("__REALITY_PRIVATE_KEY__", reality.get("private_key", ""))
+        t_text = t_text.replace("__REALITY_SHORT_ID__", reality.get("short_id", ""))
+        t_text = t_text.replace("__HYSTERIA2_PASSWORD__", hy2.get("password", ""))
+        t_text = t_text.replace("__HYSTERIA2_OBFS_PASSWORD__", hy2.get("obfs_password", ""))
+        t_text = t_text.replace("__WARP_LOCAL_IPV4__", warp.get("local_address", ["172.16.0.2/32"])[0])
+        t_text = t_text.replace("__WARP_LOCAL_IPV6__", warp.get("local_address", ["", "2606:4700:110:8fbb:bdf2:a2f6:a188:94d6/128"])[1])
+        t_text = t_text.replace("__WARP_PRIVATE_KEY__", warp.get("private_key", ""))
+        t_text = t_text.replace("__WARP_PEER_PUBLIC_KEY__", warp.get("peer_public_key", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="))
+        t_text = t_text.replace("__WARP_RESERVED__", json.dumps(warp.get("reserved", [0, 0, 0])))
+        t_text = t_text.replace("__WARP_SERVER__", warp.get("server", "162.159.192.1"))
+        t_text = t_text.replace("__WARP_PORT__", str(warp.get("server_port", 2408)))
+        stls = m.get("protocols", {}).get("shadowtls", {})
+        t_text = t_text.replace("__SHADOWTLS_PASSWORD__", stls.get("password", ""))
+        t_text = t_text.replace("__SHADOWTLS_DECOY_SERVER__", stls.get("decoy_sni", "gateway.icloud.com"))
+        t_text = t_text.replace("__SS_2022_KEY__", stls.get("ss_key", ""))
     config = json.loads(t_text)
 else:
     sys.exit("Error: Neither config.json nor config.json.template was found.")

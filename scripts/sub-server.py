@@ -1664,7 +1664,7 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
 """
 
 
-def build_base64_uris(manifest, user, vpn_dir=None):
+def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
@@ -1700,29 +1700,30 @@ def build_base64_uris(manifest, user, vpn_dir=None):
             uris.append(
                 f"hysteria2://{password}@{host}:{hy2.get('port', 443)}/?sni={hy2.get('sni', vless.get('sni', 'gateway.icloud.com'))}&obfs=salamander&obfs-password={hy2.get('obfs_password', '')}{tls_pin_params}#{username}-Hy2{suffix}{hy2_flag}"
             )
-        tuic = node.get("protocols", {}).get("tuic")
-        tuic_status = nh.get("tuic", {}).get("status", "healthy")
-        tuic_flag = "-DEGRADED" if tuic_status == "degraded" else ""
-        if tuic and tuic.get("enabled", True):
-            tuic_sni = tuic.get("sni", hy2.get("sni", vless.get("sni", "gateway.icloud.com")))
-            uris.append(
-                f"tuic://{uuid}:{password}@{host}:{tuic.get('port', 8443)}/?sni={tuic_sni}&congestion_control=bbr&alpn=h3&allow_insecure=1#{username}-TUIC{suffix}{tuic_flag}"
-            )
+        if not is_happ:
+            tuic = node.get("protocols", {}).get("tuic")
+            tuic_status = nh.get("tuic", {}).get("status", "healthy")
+            tuic_flag = "-DEGRADED" if tuic_status == "degraded" else ""
+            if tuic and tuic.get("enabled", True):
+                tuic_sni = tuic.get("sni", hy2.get("sni", vless.get("sni", "gateway.icloud.com")))
+                uris.append(
+                    f"tuic://{uuid}:{password}@{host}:{tuic.get('port', 8443)}/?sni={tuic_sni}&congestion_control=bbr&alpn=h3&allow_insecure=1#{username}-TUIC{suffix}{tuic_flag}"
+                )
 
-        stls = node.get("protocols", {}).get("shadowtls")
-        stls_status = nh.get("shadowtls", {}).get("status", "healthy")
-        stls_flag = "-DEGRADED" if stls_status == "degraded" else ""
-        if stls and stls.get("enabled", True):
-            stls_port = stls.get("port", 2083)
-            stls_pwd = stls.get("password", "")
-            ss_key = stls.get("ss_key", "")
-            stls_sni = stls.get("decoy_sni", "gateway.icloud.com")
-            ss_userinfo = base64.b64encode(f"2022-blake3-aes-128-gcm:{ss_key}".encode()).decode().rstrip("=")
-            plugin_val = f"shadow-tls;host={stls_sni};password={stls_pwd};version=3"
-            plugin_param = quote(plugin_val)
-            uris.append(
-                f"ss://{ss_userinfo}@{host}:{stls_port}?plugin={plugin_param}#{username}-ShadowTLS{suffix}{stls_flag}"
-            )
+            stls = node.get("protocols", {}).get("shadowtls")
+            stls_status = nh.get("shadowtls", {}).get("status", "healthy")
+            stls_flag = "-DEGRADED" if stls_status == "degraded" else ""
+            if stls and stls.get("enabled", True):
+                stls_port = stls.get("port", 2083)
+                stls_pwd = stls.get("password", "")
+                ss_key = stls.get("ss_key", "")
+                stls_sni = stls.get("decoy_sni", "gateway.icloud.com")
+                ss_userinfo = base64.b64encode(f"2022-blake3-aes-128-gcm:{ss_key}".encode()).decode().rstrip("=")
+                plugin_val = f"shadow-tls;host={stls_sni};password={stls_pwd};version=3"
+                plugin_param = quote(plugin_val)
+                uris.append(
+                    f"ss://{ss_userinfo}@{host}:{stls_port}?plugin={plugin_param}#{username}-ShadowTLS{suffix}{stls_flag}"
+                )
 
     raw_text = "\n".join(uris) + "\n"
     return base64.b64encode(raw_text.encode("utf-8")).decode("utf-8") + "\n"
@@ -1826,7 +1827,7 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
                 selected_format = "html"
         else:
             ua_lower = user_agent.lower()
-            is_client = any(app in ua_lower for app in ("clash", "mihomo", "sing-box", "singbox", "shadowrocket", "v2ray", "streisand", "nekobox", "curl", "wget"))
+            is_client = any(app in ua_lower for app in ("clash", "mihomo", "sing-box", "singbox", "shadowrocket", "v2ray", "streisand", "nekobox", "happ", "curl", "wget"))
             if not is_client and "text/html" in accept:
                 selected_format = "html"
             elif "clash" in ua_lower or "mihomo" in ua_lower:
@@ -1911,7 +1912,8 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             content_type = "text/plain; charset=utf-8"
             filename = "amnezia.uri"
         else:
-            payload = build_base64_uris(manifest_data, target_user, vpn_dir).encode("utf-8")
+            is_happ = "happ" in user_agent.lower() or query.get("happ", [None])[0] == "1"
+            payload = build_base64_uris(manifest_data, target_user, vpn_dir, is_happ=is_happ).encode("utf-8")
             content_type = "text/plain; charset=utf-8"
             filename = "subscription.txt"
 
