@@ -711,7 +711,7 @@ if not tg_secret or not tg_secret.startswith("ee"):
     dom_hex = (reality_sni or "gateway.icloud.com").encode("utf-8").hex()
     tg_secret = f"ee000102030405060708090a0b0c0d0e0f{dom_hex}"
 
-vless_uri = f"vless://{uuid}@{server_ip}:{reality_port}?security=reality&flow=xtls-rprx-vision&pbk={reality_pbk}&sni={reality_sni}&sid={reality_sid}&fp=chrome#{username}-Reality"
+vless_uri = f"vless://{uuid}@{server_ip}:{reality_port}?type=tcp&security=reality&encryption=none&pbk={reality_pbk}&fp=chrome&sni={reality_sni}&sid={reality_sid}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality"
 if hy2_pin:
     hy2_uri = f"hysteria2://{password}@{server_ip}:{hy2_port}/?sni={reality_sni}&obfs=salamander&obfs-password={hy2_obfs}&pinSHA256={hy2_pin}&pinnedPeerCertSha256={hy2_pin}#{username}-Hy2"
 else:

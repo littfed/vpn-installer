@@ -1043,7 +1043,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
         suffix = f" - {n_name}" if len(nodes) > 1 else ""
 
         if vless.get("enabled", True) and vless.get("public_key"):
-            vless_uri = f"vless://{uuid}@{host}:{vless.get('port', 443)}?security=reality&flow=xtls-rprx-vision&pbk={vless.get('public_key', '')}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&fp=chrome#{username}-Reality{suffix}"
+            vless_uri = f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&pbk={vless.get('public_key', '')}&fp=chrome&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality{suffix}"
             qr_svg = generate_qr_svg(vless_uri)
             proto_cards.append(render_proto_card(f"VLESS Reality ({n_name})", "Антицензурный TCP-прокси под маскировкой TLS 1.3 Reality", vless_uri, qr_svg))
 
@@ -1689,7 +1689,7 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
 
         if vless.get("enabled", True) and vless.get("public_key"):
             uris.append(
-                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision&pbk={vless.get('public_key', '')}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&fp=chrome#{username}-Reality{suffix}{vless_flag}"
+                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&pbk={vless.get('public_key', '')}&fp=chrome&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality{suffix}{vless_flag}"
             )
         if hy2.get("enabled", True):
             hy2_pin = hy2.get("pin_sha256") or hy2.get("pinned_peer_cert_sha256") or ""
