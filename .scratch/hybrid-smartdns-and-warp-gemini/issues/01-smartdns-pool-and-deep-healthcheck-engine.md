@@ -1,6 +1,6 @@
 # Issue 01: SmartDNS Pool & Deep Healthcheck Monitor
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary

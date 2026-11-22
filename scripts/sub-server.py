@@ -21,6 +21,7 @@ import zipfile
 import html
 import struct
 import zlib
+import time
 from http import HTTPStatus
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode
@@ -940,6 +941,144 @@ def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_
     return cfg, vpn_uri
 
 
+def build_shadowrocket_conf(manifest, user, vpn_dir=None, base_url=""):
+    username = user.get("name", "user")
+    uuid = user.get("uuid", "")
+    password = user.get("password", "")
+    token = user.get("sub_token", "")
+    nodes = get_nodes(manifest, vpn_dir)
+    health_data = load_node_health(vpn_dir)
+    nodes_health = health_data.get("nodes", {})
+
+    parsed_base = urlparse(base_url) if base_url else None
+    host_part = parsed_base.netloc if parsed_base and parsed_base.netloc else (
+        manifest.get("server", {}).get("domain") or manifest.get("server", {}).get("ipv4") or "127.0.0.1"
+    )
+
+    update_url = f"https://{host_part}/sub/shadowrocket/{token}" if token else f"https://{host_part}/sub/shadowrocket"
+    script_url = f"https://{host_part}/sub/scripts/gemini-auto.js" if host_part not in ("127.0.0.1", "localhost") else "https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/scripts/gemini-auto.js"
+
+    proxy_lines = []
+    proxy_names = []
+
+    for idx, node in enumerate(nodes):
+        node_name = node.get("name", f"Node-{idx+1}")
+        clean_name = re.sub(r"[^a-zA-Z0-9_-]", "_", node_name)
+        host = node.get("ip") or node.get("server") or node.get("domain") or node.get("ipv4") or "127.0.0.1"
+        vless = node.get("protocols", {}).get("vless_reality", {})
+        hy2 = node.get("protocols", {}).get("hysteria2", {})
+        tuic = node.get("protocols", {}).get("tuic", {})
+
+        nh = nodes_health.get(node_name, {}).get("protocols", {})
+        vless_status = nh.get("vless_reality", {}).get("status", "healthy")
+        hy2_status = nh.get("hysteria2", {}).get("status", "healthy")
+
+        suffix = f"_{clean_name}" if len(nodes) > 1 else ""
+
+        if vless.get("enabled", True) and vless.get("public_key"):
+            p_name = f"Reality{suffix}"
+            pbk = vless.get("public_key", "")
+            sni = vless.get("sni", "gateway.icloud.com")
+            sid = vless.get("short_id", "")
+            port = vless.get("port", 443)
+            proxy_lines.append(f"{p_name} = vless, {host}, {port}, password={uuid}, pbk={pbk}, sni={sni}, sid={sid}, flow=xtls-rprx-vision")
+            proxy_names.append(p_name)
+
+        if hy2.get("enabled", True):
+            p_name = f"Hy2{suffix}"
+            port = hy2.get("port", 443)
+            sni = hy2.get("sni", vless.get("sni", "gateway.icloud.com"))
+            obfs_pwd = hy2.get("obfs_password", "")
+            proxy_lines.append(f"{p_name} = hysteria2, {host}, {port}, password={password}, sni={sni}, obfs=salamander, obfs-password={obfs_pwd}, skip-cert-verify=true")
+            proxy_names.append(p_name)
+
+        if tuic and tuic.get("enabled", True):
+            p_name = f"TUIC{suffix}"
+            port = tuic.get("port", 8443)
+            sni = tuic.get("sni", hy2.get("sni", vless.get("sni", "gateway.icloud.com")))
+            proxy_lines.append(f"{p_name} = tuic, {host}, {port}, token={uuid}, password={password}, sni={sni}, congestion-control=bbr, alpn=h3, skip-cert-verify=true")
+            proxy_names.append(p_name)
+
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    proxy_block = "\n".join(proxy_lines) if proxy_lines else "# No proxy outbounds configured"
+    proxy_names_csv = ", ".join(proxy_names) if proxy_names else "DIRECT"
+
+    proxy_group_block = ""
+    if proxy_names:
+        proxy_group_block = f"""[Proxy Group]
+Auto-Fastest = url-test, {proxy_names_csv}, url=http://cp.cloudflare.com/generate_204, interval=300, tolerance=50
+Fallback = fallback, {proxy_names_csv}, url=http://cp.cloudflare.com/generate_204, interval=300
+PROXY = select, Auto-Fastest, Fallback, {proxy_names_csv}"""
+
+    return f"""# NAME: Gemini Hybrid SmartDNS Profile for Shadowrocket
+# AUTHOR: vpn-installer
+# UPDATED: {now_str}
+
+[General]
+bypass-system = true
+skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local, captive.apple.com
+bypass-tun = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 255.255.255.255/32
+dns-server = quic://dns11.quad9.net, tls://common.dot.dns.yandex.net
+fallback-dns-server = system
+update-url = {update_url} interval=60 strict=true
+
+[Proxy]
+{proxy_block}
+
+{proxy_group_block}
+
+[Rule]
+DST-PORT,22,DIRECT
+DST-PORT,465,DIRECT
+DST-PORT,587,DIRECT
+DST-PORT,25,DIRECT
+RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/REJECT.list,REJECT
+RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/YOUTUBE.list,PROXY
+RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/GOOGLE.list,DIRECT
+RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/RUSSIA.list,DIRECT
+DOMAIN-SUFFIX,ru,DIRECT
+FINAL,PROXY
+
+[Script]
+GEMINI-AUTO-DNS = type=dns,script-path={script_url},timeout=5,enable=true
+GEMINI-AUTO-CHECK = type=cron,cronexp="0 * * * * *",script-path={script_url},timeout=40,enable=true
+
+[Host]
+ai.studio = script:GEMINI-AUTO-DNS
+*.ai.studio = script:GEMINI-AUTO-DNS
+antigravity-unleash.goog = script:GEMINI-AUTO-DNS
+*.antigravity-unleash.goog = script:GEMINI-AUTO-DNS
+appspot.com = script:GEMINI-AUTO-DNS
+*.appspot.com = script:GEMINI-AUTO-DNS
+deepmind.com = script:GEMINI-AUTO-DNS
+*.deepmind.com = script:GEMINI-AUTO-DNS
+gmail.com = script:GEMINI-AUTO-DNS
+*.gmail.com = script:GEMINI-AUTO-DNS
+google = script:GEMINI-AUTO-DNS
+*.google = script:GEMINI-AUTO-DNS
+google.com = script:GEMINI-AUTO-DNS
+*.google.com = script:GEMINI-AUTO-DNS
+google.dev = script:GEMINI-AUTO-DNS
+*.google.dev = script:GEMINI-AUTO-DNS
+googleapis.com = script:GEMINI-AUTO-DNS
+*.googleapis.com = script:GEMINI-AUTO-DNS
+googlesyndication.com = script:GEMINI-AUTO-DNS
+*.googlesyndication.com = script:GEMINI-AUTO-DNS
+googletagmanager.com = script:GEMINI-AUTO-DNS
+*.googletagmanager.com = script:GEMINI-AUTO-DNS
+googleusercontent.com = script:GEMINI-AUTO-DNS
+*.googleusercontent.com = script:GEMINI-AUTO-DNS
+gstatic.com = script:GEMINI-AUTO-DNS
+*.gstatic.com = script:GEMINI-AUTO-DNS
+stitch.withgoogle.com = script:GEMINI-AUTO-DNS
+*.stitch.withgoogle.com = script:GEMINI-AUTO-DNS
+ai.google.dev = script:GEMINI-AUTO-DNS
+makersuite.google.com = script:GEMINI-AUTO-DNS
+bard.google.com = script:GEMINI-AUTO-DNS
+gemini.google = script:GEMINI-AUTO-DNS
+"""
+
+
 def render_proto_card(title, subtitle, uri, qr_svg, is_tg=False, web_url=None, tg_portal_url=None):
     escaped_title = html.escape(title)
     escaped_sub = html.escape(subtitle)
@@ -1135,6 +1274,12 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     singbox_import_uri = f"sing-box://import-remote-profile?url={quote(singbox_sub_url)}#VPN"
     clash_sub_url = f"{base_url}?format=clash"
     clash_import_uri = f"clash://install-config?url={quote(clash_sub_url)}&name=VPN"
+    parsed_base = urlparse(base_url) if base_url else None
+    host_hdr = parsed_base.netloc if parsed_base and parsed_base.netloc else (
+        manifest.get("server", {}).get("domain") or manifest.get("server", {}).get("ipv4") or "127.0.0.1"
+    )
+    shadowrocket_conf_url = f"https://{host_hdr}/sub/shadowrocket/{sub_token}"
+    shadowrocket_import_uri = f"shadowrocket://config/add/{shadowrocket_conf_url}"
     happ_routing_link = get_happ_routing_link()
     awg_zip_url = f"{base_url}?format=awg-zip"
     amnezia_vpn_url = f"{base_url}?format=amnezia"
@@ -1272,12 +1417,13 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
 
       <div class="card">
         <div class="card-header">
-          <h3 class="proto-title">📲 Shadowrocket / Streisand</h3>
-          <span class="tag">Base64</span>
+          <h3 class="proto-title">📲 Shadowrocket (iOS)</h3>
+          <span class="tag">SmartDNS + Warp</span>
         </div>
-        <p class="proto-desc" style="margin-bottom: 16px;">Универсальная прямая подписка для iOS Shadowrocket, Streisand, v2rayNG и NekoBox.</p>
-        <div class="button-row">
-          <button class="btn btn-outline btn-lg" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку</button>
+        <p class="proto-desc" style="margin-bottom: 16px;">Нативный профиль с встроенным авто-выбором SmartDNS для Gemini и раздельными маршрутами.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <a class="btn btn-primary btn-lg" style="width:100%; text-align: center; text-decoration: none;" href="{shadowrocket_import_uri}">🚀 1-Click Конфиг (Gemini)</a>
+          <button class="btn btn-outline" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать серверы (Base64)</button>
         </div>
       </div>
 
@@ -1801,23 +1947,58 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/")
         query = parse_qs(parsed.query)
 
+        # Static Gemini SmartDNS auto-selector script for Shadowrocket
+        if path in ("/sub/scripts/gemini-auto.js", "/sub/gemini-auto.js", "/gemini-auto.js"):
+            js_candidates = [
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "templates", "gemini-auto.js"),
+                os.path.join(self.server.vpn_dir, "templates", "gemini-auto.js"),
+                os.path.join(self.server.vpn_dir, "gemini-auto.js"),
+            ]
+            js_data = None
+            for cand in js_candidates:
+                if os.path.isfile(cand):
+                    try:
+                        with open(cand, "rb") as f:
+                            js_data = f.read()
+                            break
+                    except Exception:
+                        pass
+            if js_data is None:
+                js_data = b"// gemini-auto.js\n"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(js_data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(js_data)
+            return
+
         path_format_tg = False
-        m = re.match(r"^/sub/([a-zA-Z0-9_-]+)(?:/(tg|telegram|mtproto))?$", path)
-        if not m:
-            m_tg = re.match(r"^/tg/([a-zA-Z0-9_-]+)$", path)
-            if m_tg:
-                token = m_tg.group(1)
-                path_format_tg = True
-            else:
-                self.send_response(HTTPStatus.NOT_FOUND)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.end_headers()
-                self.wfile.write(b"Not Found\n")
-                return
+        path_format_shadowrocket = False
+        m_sr = re.match(r"^/sub/shadowrocket/([a-zA-Z0-9_-]+)$", path)
+        if m_sr:
+            token = m_sr.group(1)
+            path_format_shadowrocket = True
         else:
-            token = m.group(1)
-            if m.group(2):
-                path_format_tg = True
+            m = re.match(r"^/sub/([a-zA-Z0-9_-]+)(?:/(tg|telegram|mtproto|shadowrocket|conf))?$", path)
+            if not m:
+                m_tg = re.match(r"^/tg/([a-zA-Z0-9_-]+)$", path)
+                if m_tg:
+                    token = m_tg.group(1)
+                    path_format_tg = True
+                else:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b"Not Found\n")
+                    return
+            else:
+                token = m.group(1)
+                sub_tail = m.group(2)
+                if sub_tail in ("tg", "telegram", "mtproto"):
+                    path_format_tg = True
+                elif sub_tail in ("shadowrocket", "conf"):
+                    path_format_shadowrocket = True
         vpn_dir = self.server.vpn_dir
         users_file = os.path.join(vpn_dir, "users.json")
         manifest_file = os.path.join(vpn_dir, "manifest.json")
@@ -1868,9 +2049,13 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             selected_format = "tg_data"
         elif path_format_tg:
             selected_format = "tg"
+        elif path_format_shadowrocket:
+            selected_format = "shadowrocket"
         elif fmt:
             fmt_lower = fmt.lower()
-            if fmt_lower in ("tg", "telegram", "mtproto"):
+            if fmt_lower in ("shadowrocket", "conf", "sr"):
+                selected_format = "shadowrocket"
+            elif fmt_lower in ("tg", "telegram", "mtproto"):
                 selected_format = "tg"
             elif fmt_lower in ("clash", "mihomo", "meta", "yaml"):
                 selected_format = "clash"
@@ -1920,6 +2105,10 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             payload = build_dashboard_html(manifest_data, target_user, vpn_dir, base_url).encode("utf-8")
             content_type = "text/html; charset=utf-8"
             filename = "dashboard.html"
+        elif selected_format == "shadowrocket":
+            payload = build_shadowrocket_conf(manifest_data, target_user, vpn_dir, base_url).encode("utf-8")
+            content_type = "text/plain; charset=utf-8"
+            filename = "gemini.conf"
         elif selected_format == "clash":
             payload = build_clash_yaml(manifest_data, target_user, vpn_dir).encode("utf-8")
             content_type = "application/x-yaml; charset=utf-8"

@@ -1,6 +1,6 @@
 # Issue 04: Shadowrocket Subscription Profile Support
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary

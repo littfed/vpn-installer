@@ -7,6 +7,14 @@
   "dns": {
     "servers": [
       {
+        "tag": "dns-smart-ai",
+        "type": "https",
+        "server": "dns.bezmezhau.com",
+        "server_port": 443,
+        "path": "/dns-query",
+        "domain_resolver": "dns-direct"
+      },
+      {
         "tag": "dns-google",
         "type": "tls",
         "server": "8.8.8.8"
@@ -14,6 +22,19 @@
       {
         "tag": "dns-direct",
         "type": "local"
+      }
+    ],
+    "rules": [
+      {
+        "domain": [
+          "gemini.google.com",
+          "aistudio.google.com",
+          "notebooklm.google.com",
+          "makersuite.google.com",
+          "deepmind.google",
+          "deepmind.com"
+        ],
+        "server": "dns-smart-ai"
       }
     ]
   },
@@ -230,12 +251,18 @@
           "gemini.google.com",
           "aistudio.google.com",
           "notebooklm.google.com",
-          "generativelanguage.googleapis.com",
-          "alkalimining-pa.googleapis.com",
-          "proactivebackend-pa.googleapis.com",
           "makersuite.google.com",
           "deepmind.google",
           "deepmind.com"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain": [
+          "generativelanguage.googleapis.com",
+          "alkalimining-pa.googleapis.com",
+          "proactivebackend-pa.googleapis.com",
+          "daily-cloudcode-pa.googleapis.com"
         ],
         "outbound": "warp-failover"
       },

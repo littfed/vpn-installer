@@ -1,0 +1,14 @@
+[Unit]
+Description=Gemini SmartDNS Auto-Healing Health Monitor
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/vpn-installer/scripts/gemini-smartdns-monitor.py --once
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

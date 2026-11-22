@@ -1,6 +1,6 @@
 # Issue 02: Sing-box Split-Routing & WARP API Template Integration
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary

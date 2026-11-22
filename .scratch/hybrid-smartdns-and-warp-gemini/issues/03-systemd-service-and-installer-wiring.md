@@ -1,6 +1,6 @@
 # Issue 03: Systemd Service & Automated Installer Wiring
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary
