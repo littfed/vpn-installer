@@ -1779,7 +1779,7 @@ main() {
     ENABLE_SUB_WEB="${ENABLE_SUB_WEB:-0}"
     ENABLE_ADGUARD="${ENABLE_ADGUARD:-0}"
     ADGUARD_FILTERING="${ADGUARD_FILTERING:-1}"
-    ENABLE_AMNEZIA="${ENABLE_AMNEZIA:-1}"
+    ENABLE_AMNEZIA="${ENABLE_AMNEZIA:-0}"
     ENABLE_MTPROTO="${ENABLE_MTPROTO:-1}"
     ROLLBACK_BASELINE="${ROLLBACK_BASELINE:-0}"
     SKIP_ASSERTIONS="${SKIP_ASSERTIONS:-0}"
@@ -1937,7 +1937,7 @@ main() {
             [[ -z "$explicit_adguard" ]] && ENABLE_ADGUARD=0
             ;;
         full)
-            [[ -z "$explicit_amnezia" ]] && ENABLE_AMNEZIA=1
+            [[ -z "$explicit_amnezia" ]] && ENABLE_AMNEZIA=0
             [[ -z "$explicit_mtproto" ]] && ENABLE_MTPROTO=1
             ;;
         *)
