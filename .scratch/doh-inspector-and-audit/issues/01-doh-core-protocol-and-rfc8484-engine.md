@@ -1,10 +1,17 @@
 # Issue 01: Core DoH Wireformat Engine & Protocol Probing
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary
 Implement binary DNS wireformat encoding and decoding in pure Python along with protocol probing: RFC 8484 GET (`?dns=...`), RFC 8484 POST (`Content-Type: application/dns-message`), JSON DoH (`/resolve?name=...&type=...`), and HTTP version detection (HTTP/1.1, HTTP/2, HTTP/3) using system curl / urllib fallback.
+
+## Answer
+Implemented in `scripts/doh-inspector.py`:
+- `build_dns_query()`: RFC 1035 packet builder with ID, RD=1, QDCOUNT=1, QNAME labels, QTYPE, and QCLASS=1.
+- `parse_dns_response()`: Decodes header flags (RCODE, QDCOUNT, ANCOUNT, ARCOUNT), A records, AAAA records, CNAME, TXT, and OPT pseudo-RR (Code 8 ECS).
+- `execute_doh_curl()` & `execute_doh_urllib()`: Transports supporting GET (RFC 8484 base64), POST (`application/dns-message`), and JSON `/resolve` API with curl HTTP/2 and fallback to urllib.
+- Verified with unit tests in `tests/test_doh_inspector.py`.
 
 ## Requirements
 1. **Binary DNS Packet Builder & Parser:**

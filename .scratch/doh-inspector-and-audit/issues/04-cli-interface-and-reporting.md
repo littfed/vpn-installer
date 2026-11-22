@@ -1,10 +1,16 @@
 # Issue 04: CLI Interface, Terminal Formatting & HTML/Markdown Reports
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary
 Provide a polished CLI tool (`scripts/doh-inspector.py`) with colored ANSI terminal output, interactive progress reporting, and automatic generation of comprehensive Markdown and standalone HTML reports in `reports/doh/`.
+
+## Answer
+Implemented in `scripts/doh-inspector.py`:
+- Full argparse CLI with `--url`, `--file`, `--domains`, `--category`, `--timeout`, `--remote`, `--output-dir`, `--no-html`, `--no-md`.
+- `generate_markdown_report()`: Generates detailed Markdown tables with verdicts, host IPs, and protocols.
+- `generate_html_report()`: Generates responsive standalone HTML report with dark mode CSS, status badges, protocol tags, and audit cards.
 
 ## Requirements
 1. **CLI Commands & Flags:**

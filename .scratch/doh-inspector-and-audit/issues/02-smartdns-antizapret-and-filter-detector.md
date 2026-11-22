@@ -1,10 +1,17 @@
 # Issue 02: SmartDNS / SNI-Proxy & Filter Detection Engine
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary
 Implement reference resolver comparisons (Cloudflare 1.1.1.1 / Google 8.8.8.8) to detect SmartDNS / AntiZapret / SNI proxy behavior and content filtering rules.
+
+## Answer
+Implemented in `scripts/doh-inspector.py`:
+- `get_canonical_ips()`: Queries Cloudflare 1.1.1.1 / Google 8.8.8.8 with caching.
+- `get_ip_asn_info()`: Fetches Country, ASN, and Org info from `ip-api.com` with in-memory caching.
+- `classify_verdict()`: Accurately identifies `[MATCH]`, `[MATCH (GEO/CDN)]`, `[SMART-DNS: PROXY]`, `[AD-BLOCKED]`, `[CENSORED]`, and `[TIMEOUT/BLOCKED]`.
+- Verified live against Romania, Cyprus, and Netherlands SNI proxies.
 
 ## Requirements
 1. **Canonical Comparison:**

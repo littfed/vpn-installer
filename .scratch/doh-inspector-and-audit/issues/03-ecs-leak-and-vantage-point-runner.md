@@ -1,10 +1,15 @@
 # Issue 03: ECS Privacy Leak Detection & Remote Vantage Point Runner
 
-Status: ready-for-agent
+Status: resolved
 Type: task
 
 ## Summary
 Add EDNS Client Subnet (ECS) leak detection to inspect resolver privacy, and implement a remote vantage point execution mode using SSH into fleet servers from `test-servers.local.json`.
+
+## Answer
+Implemented in `scripts/doh-inspector.py`:
+- `run_remote_vantage_point()`: Connects to fleet node via SSH (`test-servers.local.json`), uploads inspector, executes remotely with live terminal streaming, and auto-downloads generated Markdown and HTML reports to local `reports/doh/`.
+- Tested and verified live on `exit_node_4`.
 
 ## Requirements
 1. **ECS Privacy Leak Probe:**
