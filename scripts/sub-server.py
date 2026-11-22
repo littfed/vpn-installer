@@ -1693,26 +1693,19 @@ def build_happ_routing_json():
         "LastUpdated": "",
         "DnsHosts": {},
         "DirectSites": [
-            "geosite:category-ru",
-            "geosite:ru",
-            "geosite:private",
             "domain:ru",
             "domain:su",
-            "domain:xn--p1ai"
+            "domain:xn--p1ai",
+            "domain:vk.com",
+            "domain:2gis.com",
+            "domain:habr.com",
+            "geosite:private"
         ],
         "DirectIp": [
             "geoip:ru",
             "geoip:private"
         ],
-        "ProxySites": [
-            "geosite:google",
-            "geosite:openai",
-            "geosite:anthropic",
-            "geosite:meta",
-            "geosite:twitter",
-            "geosite:youtube",
-            "geosite:instagram"
-        ],
+        "ProxySites": [],
         "ProxyIp": [],
         "BlockSites": [
             "geosite:category-ads-all"
@@ -1720,7 +1713,7 @@ def build_happ_routing_json():
         "BlockIp": [],
         "DomainStrategy": "IPIfNonMatch",
         "FakeDNS": "false",
-        "UseChunkFiles": "true"
+        "UseChunkFiles": "false"
     }
 
 

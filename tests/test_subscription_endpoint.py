@@ -613,8 +613,10 @@ class TestSubscriptionEndpoint:
         r_json = sub_server.build_happ_routing_json()
         assert r_json["Name"] == "Bypass-Russia"
         assert r_json["RouteOrder"] == "block-direct-proxy"
-        assert "geosite:ru" in r_json["DirectSites"]
+        assert "domain:ru" in r_json["DirectSites"]
         assert "geoip:ru" in r_json["DirectIp"]
+        assert "geosite:ru" not in r_json["DirectSites"]
+        assert r_json["UseChunkFiles"] == "false"
         assert "geosite:category-ads-all" in r_json["BlockSites"]
 
         link = sub_server.get_happ_routing_link()
