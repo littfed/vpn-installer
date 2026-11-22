@@ -255,7 +255,7 @@
           "deepmind.google",
           "deepmind.com"
         ],
-        "outbound": "direct"
+        "outbound": "warp-failover"
       },
       {
         "domain": [

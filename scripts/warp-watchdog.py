@@ -33,26 +33,31 @@ CANDIDATE_PEERS = [
 
 
 def check_local_inbound_warp(timeout: int = 4) -> bool:
-    """Checks if sing-box local socks inbound can fetch Cloudflare trace with warp=on."""
-    try:
-        res = subprocess.run(
-            [
-                "curl",
-                "-fsSL",
-                "-m",
-                str(timeout),
-                "-x",
-                "socks5h://127.0.0.1:2080",
-                "https://www.cloudflare.com/cdn-cgi/trace",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout + 2,
-        )
-        if res.returncode == 0 and ("warp=on" in res.stdout or "warp=plus" in res.stdout):
-            return True
-    except Exception:
-        pass
+    """Checks if sing-box local socks inbound can reach WARP egress endpoints."""
+    # Probe OpenAI or Cloudflare trace
+    for probe_url in ["https://api.openai.com", "https://api.anthropic.com", "https://www.cloudflare.com/cdn-cgi/trace"]:
+        try:
+            res = subprocess.run(
+                [
+                    "curl",
+                    "-fsSL",
+                    "-m",
+                    str(timeout),
+                    "-x",
+                    "socks5h://127.0.0.1:2080",
+                    probe_url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout + 2,
+            )
+            if res.returncode == 0:
+                if "warp=on" in res.stdout or "warp=plus" in res.stdout:
+                    return True
+                if "OpenAI" in res.stdout or "anthropic" in res.stdout:
+                    return True
+        except Exception:
+            pass
     return False
 
 

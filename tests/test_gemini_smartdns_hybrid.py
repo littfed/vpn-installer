@@ -194,7 +194,7 @@ def test_build_shadowrocket_conf():
     assert "PROXY = select, Auto-Fastest, Fallback" in conf
 
     assert "[Rule]" in conf
-    assert "RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/GOOGLE.list,DIRECT" in conf
+    assert "RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/GOOGLE.list,PROXY" in conf
     assert "FINAL,PROXY" in conf
 
     assert "[Script]" in conf
