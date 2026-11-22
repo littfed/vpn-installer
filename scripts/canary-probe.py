@@ -217,7 +217,7 @@ def probe_tuic(node, singbox_bin, user=None, timeout=5.0):
     password = user.get("password") or "canary_password"
     sni = tuic.get("sni") or node.get("protocols", {}).get("vless_reality", {}).get("sni", "gateway.icloud.com")
 
-    inbound_port = find_free_port()
+    inbound_port = get_free_port()
 
     config = {
         "log": {"level": "warn"},

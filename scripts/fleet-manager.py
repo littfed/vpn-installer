@@ -199,8 +199,18 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
 
         if (repo_root / "templates" / "Caddyfile").exists():
             files_to_sync.append(("templates/Caddyfile", "/opt/vpn-installer/templates/Caddyfile", 0o644))
+        if (repo_root / "templates" / "AdGuardHome.yaml.template").exists():
+            files_to_sync.append(("templates/AdGuardHome.yaml.template", "/opt/vpn-installer/templates/AdGuardHome.yaml.template", 0o644))
+        if (repo_root / "templates" / "telemt.toml.template").exists():
+            files_to_sync.append(("templates/telemt.toml.template", "/opt/vpn-installer/templates/telemt.toml.template", 0o644))
+        if (repo_root / "templates" / "warp-watchdog.service").exists():
+            files_to_sync.append(("templates/warp-watchdog.service", "/opt/vpn-installer/templates/warp-watchdog.service", 0o644))
+        if (repo_root / "templates" / "warp-watchdog.timer").exists():
+            files_to_sync.append(("templates/warp-watchdog.timer", "/opt/vpn-installer/templates/warp-watchdog.timer", 0o644))
         if (repo_root / "scripts" / "generate-warp-keys.py").exists():
             files_to_sync.append(("scripts/generate-warp-keys.py", "/opt/vpn-installer/scripts/generate-warp-keys.py", 0o755))
+        if (repo_root / "scripts" / "warp-watchdog.py").exists():
+            files_to_sync.append(("scripts/warp-watchdog.py", "/opt/vpn-installer/scripts/warp-watchdog.py", 0o755))
         if (repo_root / "scripts" / "sub-server.py").exists():
             files_to_sync.append(("scripts/sub-server.py", "/opt/vpn-installer/scripts/sub-server.py", 0o755))
 
@@ -226,7 +236,7 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
 
         # 5. Run installation on remote node
         print("[+] Executing install.sh on remote node (with baseline snapshot & post-flight assertions)...")
-        rc, out, err = run_ssh("cd /opt/vpn-installer && bash scripts/install.sh", check=False)
+        rc, out, err = run_ssh("cd /opt/vpn-installer && bash scripts/install.sh --enable-adguard", check=False)
         if rc != 0:
             print(f"[x] Remote installation failed with code {rc}!", file=sys.stderr)
             print("=== REMOTE INSTALL ERROR ===", file=sys.stderr)

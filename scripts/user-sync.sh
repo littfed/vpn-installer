@@ -206,6 +206,23 @@ elif warp_profile == "full":
 else:
     config.get("route", {})["final"] = "direct"
 
+# Strip IPv6 from warp-out if host lacks default IPv6 route
+import subprocess
+has_ipv6_route = False
+try:
+    r_v6 = subprocess.run(["ip", "-6", "route", "show", "default"], capture_output=True, text=True, timeout=2)
+    if r_v6.returncode == 0 and "default" in r_v6.stdout:
+        has_ipv6_route = True
+except Exception:
+    pass
+
+if not has_ipv6_route:
+    for ep in config.get("endpoints", []):
+        if ep.get("tag") == "warp-out":
+            ep["address"] = [a for a in ep.get("address", []) if ":" not in a]
+            for p in ep.get("peers", []):
+                p["allowed_ips"] = [ip for ip in p.get("allowed_ips", []) if ":" not in ip]
+
 sec = m.get("security", {})
 block_torrents = sec.get("block_torrents", True)
 for r in config.get("route", {}).get("rules", []):
