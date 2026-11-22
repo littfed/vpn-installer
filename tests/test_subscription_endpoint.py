@@ -612,6 +612,7 @@ class TestSubscriptionEndpoint:
 
         r_json = sub_server.build_happ_routing_json()
         assert r_json["Name"] == "Bypass-Russia"
+        assert r_json["GlobalProxy"] == "true"
         assert r_json["RouteOrder"] == "block-direct-proxy"
         assert "domain:ru" in r_json["DirectSites"]
         assert "geoip:ru" in r_json["DirectIp"]

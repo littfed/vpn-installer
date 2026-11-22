@@ -1680,7 +1680,7 @@ def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
 def build_happ_routing_json():
     return {
         "Name": "Bypass-Russia",
-        "GlobalProxy": "false",
+        "GlobalProxy": "true",
         "RouteOrder": "block-direct-proxy",
         "RemoteDNSType": "DoH",
         "RemoteDNSDomain": "cloudflare-dns.com",
