@@ -54,7 +54,11 @@ def load_node_health(vpn_dir=None):
     return {}
 
 
+_CACHED_NODES = None
+
+
 def get_nodes(manifest, vpn_dir=None):
+    global _CACHED_NODES
     nodes = None
     if vpn_dir:
         nodes_file = os.path.join(vpn_dir, "nodes.json")
@@ -64,8 +68,15 @@ def get_nodes(manifest, vpn_dir=None):
                     data = json.load(nf)
                     if data.get("nodes"):
                         nodes = data["nodes"]
+                        _CACHED_NODES = list(nodes)
             except Exception:
-                pass
+                # If reading/parsing fails (e.g. concurrent atomic write in flight), use last-known-good cache
+                if _CACHED_NODES:
+                    nodes = list(_CACHED_NODES)
+
+    if nodes is None and _CACHED_NODES:
+        nodes = list(_CACHED_NODES)
+
     if nodes is None:
         if manifest.get("nodes"):
             nodes = manifest["nodes"]
@@ -2170,6 +2181,44 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             filename = "subscription.txt"
 
         disposition = "attachment" if is_attachment else "inline"
+
+        # Fail-safe: if nodes.json exists on disk but resulting payload has 0 proxies,
+        # return HTTP 503 instead of HTTP 200 with an empty list.
+        # This protects client apps (sing-box, Happ, Clash) from wiping existing working servers.
+        if selected_format in ("base64", "clash", "singbox") and vpn_dir:
+            nodes_file = os.path.join(vpn_dir, "nodes.json")
+            if os.path.isfile(nodes_file) and os.path.getsize(nodes_file) > 100:
+                is_empty = False
+                if selected_format == "base64":
+                    try:
+                        decoded_uris = base64.b64decode(payload).decode("utf-8", errors="ignore").strip()
+                        if not decoded_uris or len([l for l in decoded_uris.splitlines() if "://" in l]) == 0:
+                            is_empty = True
+                    except Exception:
+                        pass
+                elif selected_format == "singbox":
+                    try:
+                        sb_obj = json.loads(payload.decode("utf-8", errors="ignore"))
+                        proxy_tags = [o.get("tag") for o in sb_obj.get("outbounds", []) if o.get("type") not in ("direct", "block", "dns")]
+                        if not proxy_tags:
+                            is_empty = True
+                    except Exception:
+                        pass
+                elif selected_format == "clash":
+                    try:
+                        clash_text = payload.decode("utf-8", errors="ignore")
+                        if "proxies:" not in clash_text or "name:" not in clash_text:
+                            is_empty = True
+                    except Exception:
+                        pass
+
+                if is_empty:
+                    self.send_response(HTTPStatus.SERVICE_UNAVAILABLE)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Retry-After", "5")
+                    self.end_headers()
+                    self.wfile.write(b"Service Unavailable: Node registry temporarily reloading. Keeping existing client configuration.\n")
+                    return
 
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
