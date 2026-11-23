@@ -706,6 +706,74 @@ class TestSubscriptionEndpoint:
         happ_test = base64.b64decode(sub_server.build_base64_uris(manifest, user_tester, vpn_dir=str(tmp_path), is_happ=True)).decode()
         assert "5.5.5.5" in happ_test
 
+    def test_custom_node_display_names_and_protocol_localization(self, tmp_path):
+        """Test user-friendly node names with country flags and localized protocol names."""
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        manifest = {
+            "server": {"ipv4": "1.1.1.1"},
+            "protocols": {"warp": {"enabled": False}}
+        }
+        nodes_data = {
+            "nodes": [
+                {
+                    "name": "Node-1",
+                    "display_name": "Асгард",
+                    "country_flag": "🇳🇱",
+                    "server": "103.54.16.241",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "k1", "short_id": "s1"},
+                        "hysteria2": {"enabled": True, "port": 443, "password": "p1"},
+                        "shadowtls": {"enabled": True, "port": 2083, "password": "pwd", "ss_key": "k"}
+                    }
+                },
+                {
+                    "name": "Node-2",
+                    "display_name": "Готэм",
+                    "country_code": "FR",
+                    "server": "45.81.243.59",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "k2", "short_id": "s2"},
+                        "tuic": {"enabled": True, "port": 8443}
+                    }
+                }
+            ]
+        }
+        (tmp_path / "nodes.json").write_text(json.dumps(nodes_data), encoding="utf-8")
+        user = {"name": "tester", "uuid": "u-1", "password": "p-1"}
+
+        # 1. Sing-box JSON Tags
+        sb_cfg = json.loads(sub_server.build_singbox_json(manifest, user, vpn_dir=str(tmp_path)))
+        sb_tags = [o["tag"] for o in sb_cfg["outbounds"]]
+        assert "🇳🇱 Асгард — Реальность" in sb_tags
+        assert "🇳🇱 Асгард — Истерия" in sb_tags
+        assert "🇳🇱 Асгард — Сумрак" in sb_tags
+        assert "🇫🇷 Готэм — Реальность" in sb_tags
+        assert "🇫🇷 Готэм — Твикс" in sb_tags
+
+        # 2. Base64 URIs
+        b64_raw = sub_server.build_base64_uris(manifest, user, vpn_dir=str(tmp_path))
+        uris = base64.b64decode(b64_raw).decode("utf-8")
+        assert "#🇳🇱 Асгард — Реальность" in uris
+        assert "#🇳🇱 Асгард — Истерия" in uris
+        assert "#🇳🇱 Асгард — Сумрак" in uris
+        assert "#🇫🇷 Готэм — Реальность" in uris
+        assert "#🇫🇷 Готэм — Твикс" in uris
+
+        # 3. Clash YAML Proxies
+        clash_yaml = sub_server.build_clash_yaml(manifest, user, vpn_dir=str(tmp_path))
+        assert 'name: "🇳🇱 Асгард — Реальность"' in clash_yaml
+        assert 'name: "🇳🇱 Асгард — Истерия"' in clash_yaml
+        assert 'name: "🇳🇱 Асгард — Сумрак"' in clash_yaml
+        assert 'name: "🇫🇷 Готэм — Реальность"' in clash_yaml
+        assert 'name: "🇫🇷 Готэм — Твикс"' in clash_yaml
+
 
 
 

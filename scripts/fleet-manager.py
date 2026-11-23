@@ -19,6 +19,22 @@ RED = "\033[0;31m"
 BOLD = "\033[1m"
 NC = "\033[0m"
 
+NODE_NAMES_POOL = [
+    "Асгард", "Готэм", "Камелот", "Спарта", "Атлантида",
+    "Мордор", "Зион", "Вайс-Сити", "Найт-Сити", "Простоквашино",
+    "Гондор", "Мория", "Хогвартс", "Даларан", "Лордерон",
+    "Сити-17", "Раккун-Сити", "Шиганшина", "Помпеи", "Вавилон"
+]
+
+def get_country_flag(country_code):
+    if not country_code or len(country_code) != 2:
+        return ""
+    code = country_code.upper()
+    try:
+        return chr(127397 + ord(code[0])) + chr(127397 + ord(code[1]))
+    except Exception:
+        return ""
+
 def get_nodes_path(vpn_dir):
     return Path(vpn_dir) / "nodes.json"
 
@@ -275,8 +291,31 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
             next_idx = max(existing_indices, default=0) + 1
             name = f"Node-{next_idx}"
 
+        # Auto-assign display_name from list if not already present
+        used_display_names = {n.get("display_name") for n in nodes if n.get("display_name")}
+        next_dname = None
+        for cand in NODE_NAMES_POOL:
+            if cand not in used_display_names:
+                next_dname = cand
+                break
+        if not next_dname:
+            next_dname = f"Узелок-{len(nodes) + 1}"
+
+        # Detect country
+        country_code = ""
+        try:
+            import urllib.request
+            req = urllib.request.urlopen(f"http://ip-api.com/json/{ip}?fields=countryCode", timeout=3)
+            country_code = json.loads(req.read().decode()).get("countryCode", "")
+        except Exception:
+            pass
+        country_flag = get_country_flag(country_code)
+
         node_entry = {
             "name": name,
+            "display_name": next_dname,
+            "country_code": country_code,
+            "country_flag": country_flag,
             "server": ip,
             "protocols": manifest_data.get("protocols", {})
         }
@@ -286,6 +325,9 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
         if existing:
             existing[0]["name"] = name
             existing[0]["server"] = ip
+            existing[0]["display_name"] = existing[0].get("display_name") or next_dname
+            existing[0]["country_code"] = existing[0].get("country_code") or country_code
+            existing[0]["country_flag"] = existing[0].get("country_flag") or country_flag
             existing[0]["protocols"] = manifest_data.get("protocols", {})
         else:
             nodes.append(node_entry)

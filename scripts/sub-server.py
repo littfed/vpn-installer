@@ -27,6 +27,67 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode
 
 
+NODE_NAMES_POOL = [
+    "Асгард", "Готэм", "Камелот", "Спарта", "Атлантида",
+    "Мордор", "Зион", "Вайс-Сити", "Найт-Сити", "Простоквашино",
+    "Гондор", "Мория", "Хогвартс", "Даларан", "Лордерон",
+    "Сити-17", "Раккун-Сити", "Шиганшина", "Помпеи", "Вавилон"
+]
+
+PROTO_RU_MAP = {
+    "Reality": "Реальность",
+    "vless_reality": "Реальность",
+    "reality": "Реальность",
+    "Hysteria2": "Истерия",
+    "hysteria2": "Истерия",
+    "hy2": "Истерия",
+    "Hy2": "Истерия",
+    "TUIC": "Твикс",
+    "tuic": "Твикс",
+    "ShadowTLS": "Сумрак",
+    "shadowtls": "Сумрак",
+    "stls": "Сумрак",
+    "AmneziaWG": "Амнезия",
+    "amneziawg": "Амнезия",
+    "awg": "Амнезия",
+    "MTProto": "Телеграм",
+    "mtproto": "Телеграм"
+}
+
+def get_country_flag(country_code):
+    if not country_code or len(country_code) != 2:
+        return ""
+    code = country_code.upper()
+    try:
+        return chr(127397 + ord(code[0])) + chr(127397 + ord(code[1]))
+    except Exception:
+        return ""
+
+def format_node_tag(node, proto_key, idx=0, degraded=False, clash=False):
+    dname = node.get("display_name")
+    if not dname:
+        node_n = node.get("name", "")
+        if node_n in NODE_NAMES_POOL:
+            dname = node_n
+        elif idx < len(NODE_NAMES_POOL) and not node_n:
+            dname = NODE_NAMES_POOL[idx]
+        else:
+            dname = node_n or f"Узелок-{idx+1}"
+
+    flag = node.get("country_flag") or get_country_flag(node.get("country_code") or node.get("country", ""))
+    proto_ru = PROTO_RU_MAP.get(proto_key, proto_key)
+
+    if node.get("display_name") or node.get("country_flag") or dname in NODE_NAMES_POOL or dname.startswith("Узелок-"):
+        flag_prefix = f"{flag} " if flag else ""
+        tag = f"{flag_prefix}{dname} — {proto_ru}"
+    else:
+        tag = f"{dname} - {proto_key}" if clash else f"{dname}-{proto_key}"
+
+    if degraded:
+        tag += " [Сбой]"
+    return tag
+
+
 def get_cert_sha256(vpn_dir=None):
     if not vpn_dir:
         return ""
@@ -171,7 +232,7 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
         tuic_status = nh.get("tuic", {}).get("status", "healthy")
 
         if vless.get("enabled", True) and vless.get("public_key"):
-            vless_name = f"{node_name} - Reality" if len(nodes) > 1 else "VLESS-Reality"
+            vless_name = format_node_tag(node, "Reality", idx, clash=True) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "VLESS-Reality"
             proxy_names.append(vless_name)
             if vless_status == "healthy":
                 healthy_names.append(vless_name)
@@ -193,7 +254,7 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
     client-fingerprint: chrome""")
 
         if hy2.get("enabled", True):
-            hy2_name = f"{node_name} - Hysteria2" if len(nodes) > 1 else "Hysteria2"
+            hy2_name = format_node_tag(node, "Hysteria2", idx, clash=True) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "Hysteria2"
             proxy_names.append(hy2_name)
             if hy2_status == "healthy":
                 healthy_names.append(hy2_name)
@@ -213,7 +274,7 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
 
         tuic = node.get("protocols", {}).get("tuic")
         if tuic and tuic.get("enabled", True):
-            tuic_name = f"{node_name} - TUIC" if len(nodes) > 1 else "TUIC-v5"
+            tuic_name = format_node_tag(node, "TUIC", idx, clash=True) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "TUIC-v5"
             proxy_names.append(tuic_name)
             if tuic_status == "healthy":
                 healthy_names.append(tuic_name)
@@ -235,7 +296,7 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
         stls = node.get("protocols", {}).get("shadowtls")
         stls_status = nh.get("shadowtls", {}).get("status", "healthy")
         if stls and stls.get("enabled", True):
-            stls_name = f"{node_name} - ShadowTLS" if len(nodes) > 1 else "ShadowTLS"
+            stls_name = format_node_tag(node, "ShadowTLS", idx, clash=True) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "ShadowTLS"
             proxy_names.append(stls_name)
             if stls_status == "healthy":
                 healthy_names.append(stls_name)
@@ -344,7 +405,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
         tuic_status = nh.get("tuic", {}).get("status", "healthy")
 
         if vless.get("enabled", True) and vless.get("public_key"):
-            vless_tag = f"{node_name}-Reality" if len(nodes) > 1 else "vless-proxy"
+            vless_tag = format_node_tag(node, "Reality", idx) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "vless-proxy"
             proxy_tags.append(vless_tag)
             if vless_status == "healthy":
                 healthy_tags.append(vless_tag)
@@ -373,7 +434,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             })
 
         if hy2.get("enabled", True):
-            hy2_tag = f"{node_name}-Hy2" if len(nodes) > 1 else "hy2-proxy"
+            hy2_tag = format_node_tag(node, "Hy2", idx) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "hy2-proxy"
             proxy_tags.append(hy2_tag)
             if hy2_status == "healthy":
                 healthy_tags.append(hy2_tag)
@@ -398,7 +459,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
 
         tuic = node.get("protocols", {}).get("tuic")
         if tuic and tuic.get("enabled", True):
-            tuic_tag = f"{node_name}-TUIC" if len(nodes) > 1 else "tuic-proxy"
+            tuic_tag = format_node_tag(node, "TUIC", idx) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "tuic-proxy"
             proxy_tags.append(tuic_tag)
             if tuic_status == "healthy":
                 healthy_tags.append(tuic_tag)
@@ -426,7 +487,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
         stls = node.get("protocols", {}).get("shadowtls")
         stls_status = nh.get("shadowtls", {}).get("status", "healthy")
         if stls and stls.get("enabled", True):
-            stls_tag = f"{node_name}-ShadowTLS" if len(nodes) > 1 else "shadowtls-proxy"
+            stls_tag = format_node_tag(node, "ShadowTLS", idx) if (len(nodes) > 1 or node.get("display_name") or node.get("country_flag")) else "shadowtls-proxy"
             stls_transport_tag = f"{stls_tag}-transport"
             proxy_tags.append(stls_tag)
             if stls_status == "healthy":
@@ -1941,14 +2002,23 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
         vless_status = nh.get("vless_reality", {}).get("status", "healthy")
         hy2_status = nh.get("hysteria2", {}).get("status", "healthy")
 
-        suffix = f"-{node_name}" if len(nodes) > 1 else ""
-        vless_flag = "-DEGRADED" if vless_status == "degraded" else ""
-        hy2_flag = "-DEGRADED" if hy2_status == "degraded" else ""
+        vless_tag = format_node_tag(node, "Reality", idx, degraded=(vless_status == "degraded"))
+        hy2_tag = format_node_tag(node, "Hy2", idx, degraded=(hy2_status == "degraded"))
+
+        if node.get("display_name") or node.get("country_flag") or node_name in NODE_NAMES_POOL:
+            vless_frag = vless_tag
+            hy2_frag = hy2_tag
+        else:
+            suffix = f"-{node_name}" if len(nodes) > 1 else ""
+            vless_flag = "-DEGRADED" if vless_status == "degraded" else ""
+            hy2_flag = "-DEGRADED" if hy2_status == "degraded" else ""
+            vless_frag = f"{username}-Reality{suffix}{vless_flag}"
+            hy2_frag = f"{username}-Hy2{suffix}{hy2_flag}"
 
         fp = "firefox" if is_happ else "chrome"
         if vless.get("enabled", True) and vless.get("public_key"):
             uris.append(
-                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&pbk={vless.get('public_key', '')}&fp={fp}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality{suffix}{vless_flag}"
+                f"vless://{uuid}@{host}:{vless.get('port', 443)}?type=tcp&security=reality&encryption=none&pbk={vless.get('public_key', '')}&fp={fp}&sni={vless.get('sni', 'gateway.icloud.com')}&sid={vless.get('short_id', '')}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{vless_frag}"
             )
         if hy2.get("enabled", True):
             hy2_pin = hy2.get("pin_sha256") or hy2.get("pinned_peer_cert_sha256") or ""
@@ -1957,21 +2027,33 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
             else:
                 tls_pin_params = "&insecure=1"
             uris.append(
-                f"hysteria2://{password}@{host}:{hy2.get('port', 443)}/?sni={hy2.get('sni', vless.get('sni', 'gateway.icloud.com'))}&obfs=salamander&obfs-password={hy2.get('obfs_password', '')}{tls_pin_params}#{username}-Hy2{suffix}{hy2_flag}"
+                f"hysteria2://{password}@{host}:{hy2.get('port', 443)}/?sni={hy2.get('sni', vless.get('sni', 'gateway.icloud.com'))}&obfs=salamander&obfs-password={hy2.get('obfs_password', '')}{tls_pin_params}#{hy2_frag}"
             )
         if not is_happ:
             tuic = node.get("protocols", {}).get("tuic")
             tuic_status = nh.get("tuic", {}).get("status", "healthy")
-            tuic_flag = "-DEGRADED" if tuic_status == "degraded" else ""
+            tuic_tag = format_node_tag(node, "TUIC", idx, degraded=(tuic_status == "degraded"))
+            if node.get("display_name") or node.get("country_flag") or node_name in NODE_NAMES_POOL:
+                tuic_frag = tuic_tag
+            else:
+                tuic_flag = "-DEGRADED" if tuic_status == "degraded" else ""
+                tuic_frag = f"{username}-TUIC{suffix}{tuic_flag}"
+
             if tuic and tuic.get("enabled", True):
                 tuic_sni = tuic.get("sni", hy2.get("sni", vless.get("sni", "gateway.icloud.com")))
                 uris.append(
-                    f"tuic://{uuid}:{password}@{host}:{tuic.get('port', 8443)}/?sni={tuic_sni}&congestion_control=bbr&alpn=h3&allow_insecure=1#{username}-TUIC{suffix}{tuic_flag}"
+                    f"tuic://{uuid}:{password}@{host}:{tuic.get('port', 8443)}/?sni={tuic_sni}&congestion_control=bbr&alpn=h3&allow_insecure=1#{tuic_frag}"
                 )
 
             stls = node.get("protocols", {}).get("shadowtls")
             stls_status = nh.get("shadowtls", {}).get("status", "healthy")
-            stls_flag = "-DEGRADED" if stls_status == "degraded" else ""
+            stls_tag = format_node_tag(node, "ShadowTLS", idx, degraded=(stls_status == "degraded"))
+            if node.get("display_name") or node.get("country_flag") or node_name in NODE_NAMES_POOL:
+                stls_frag = stls_tag
+            else:
+                stls_flag = "-DEGRADED" if stls_status == "degraded" else ""
+                stls_frag = f"{username}-ShadowTLS{suffix}{stls_flag}"
+
             if stls and stls.get("enabled", True):
                 stls_port = stls.get("port", 2083)
                 stls_pwd = stls.get("password", "")
@@ -1981,7 +2063,7 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
                 plugin_val = f"shadow-tls;host={stls_sni};password={stls_pwd};version=3"
                 plugin_param = quote(plugin_val)
                 uris.append(
-                    f"ss://{ss_userinfo}@{host}:{stls_port}?plugin={plugin_param}#{username}-ShadowTLS{suffix}{stls_flag}"
+                    f"ss://{ss_userinfo}@{host}:{stls_port}?plugin={plugin_param}#{stls_frag}"
                 )
 
     raw_text = "\n".join(uris) + "\n"
