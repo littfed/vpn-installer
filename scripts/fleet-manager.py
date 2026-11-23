@@ -313,13 +313,20 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
             pass
         country_flag = get_country_flag(country_code)
 
+        protos = manifest_data.get("protocols", {})
+        hy2_proto = protos.get("hysteria2", {})
+        if hy2_proto.get("enabled") and not hy2_proto.get("pin_sha256"):
+            code, out, _ = run_ssh(client, "openssl x509 -in /opt/vpn-installer/certs/fullchain.pem -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//;s/://g' | tr '[:upper:]' '[:lower:]' | tr -d ' \\r\\n'")
+            if code == 0 and out.strip():
+                hy2_proto["pin_sha256"] = out.strip()
+
         node_entry = {
             "name": name,
             "display_name": next_dname,
             "country_code": country_code,
             "country_flag": country_flag,
             "server": ip,
-            "protocols": manifest_data.get("protocols", {})
+            "protocols": protos
         }
 
         # Update or append
@@ -330,7 +337,7 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
             existing[0]["display_name"] = existing[0].get("display_name") or next_dname
             existing[0]["country_code"] = existing[0].get("country_code") or country_code
             existing[0]["country_flag"] = existing[0].get("country_flag") or country_flag
-            existing[0]["protocols"] = manifest_data.get("protocols", {})
+            existing[0]["protocols"] = protos
         else:
             nodes.append(node_entry)
 

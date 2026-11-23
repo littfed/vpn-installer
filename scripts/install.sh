@@ -967,26 +967,28 @@ setup_tls_certificates() {
     local cert_file="$VPN_DIR/certs/fullchain.pem"
     local key_file="$VPN_DIR/certs/privkey.pem"
 
-    if [[ -f "$cert_file" && -f "$key_file" ]]; then
-        return 0
-    fi
-
-    log_info "Generating initial self-signed TLS certificates for Hysteria 2..."
-    mkdir -p "$VPN_DIR/certs"
-    if command -v openssl >/dev/null 2>&1; then
-        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-            -keyout "$key_file" \
-            -out "$cert_file" \
-            -days 3650 \
-            -subj "//CN=vpn-installer-node" >/dev/null 2>&1 || \
-        openssl req -x509 -newkey rsa:2048 -nodes \
-            -keyout "$key_file" \
-            -out "$cert_file" \
-            -days 3650 \
-            -subj "//CN=vpn-installer-node" >/dev/null 2>&1 || true
-        chmod 600 "$key_file"
-    else
-        touch "$key_file" "$cert_file"
+    if [[ ! -f "$cert_file" || ! -f "$key_file" ]]; then
+        log_info "Generating initial self-signed TLS certificates for Hysteria 2..."
+        mkdir -p "$VPN_DIR/certs"
+        local subj_val="/CN=vpn-installer-node"
+        if [[ -n "$MSYSTEM" || "$OSTYPE" == "msys" ]]; then
+            subj_val="//CN=vpn-installer-node"
+        fi
+        if command -v openssl >/dev/null 2>&1; then
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+                -keyout "$key_file" \
+                -out "$cert_file" \
+                -days 3650 \
+                -subj "$subj_val" >/dev/null 2>&1 || \
+            openssl req -x509 -newkey rsa:2048 -nodes \
+                -keyout "$key_file" \
+                -out "$cert_file" \
+                -days 3650 \
+                -subj "$subj_val" >/dev/null 2>&1 || true
+            chmod 600 "$key_file"
+        else
+            touch "$key_file" "$cert_file"
+        fi
     fi
 
     local cert_fingerprint=""
