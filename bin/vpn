@@ -49,6 +49,7 @@ Available Commands:
   baseline [action]        Manage OS baseline snapshots (snapshot, rollback, list, show)
   rollback-baseline [name] Rollback system network & firewall to clean baseline snapshot
   doctor [--json]          Run deep node health diagnostics and validation audit
+  clients [args]           Show active connected clients, nodes, and protocols
   image [action]           Check Docker image versions and freshness (check, fleet)
   adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
   torrent [action]         Manage BitTorrent traffic policy (allow, block, status)
@@ -60,6 +61,8 @@ Available Commands:
   help                     Show this help message
 
 Node Fleet Actions:
+  vpn clients [--user <u] [--node <n] [--json]
+                                Show active connected clients, nodes, and protocols
   vpn node list [--json]        List registered nodes in the fleet
   vpn node add <ip> [options]   Automated provisioning and registration of a new node
                                 Options: --name <name>, --user <user>, --password <pwd>, --key <path>
@@ -2059,9 +2062,12 @@ cmd_user() {
         tg|telegram)
             cmd_user_tg "$@"
             ;;
+        clients)
+            cmd_clients "$@"
+            ;;
         *)
             echo "Unknown user action: $action" >&2
-            echo "Usage: vpn user [add|list|show|nodes|sync|tg|suspend|enable|kick|delete|device]" >&2
+            echo "Usage: vpn user [add|list|show|nodes|sync|tg|clients|suspend|enable|kick|delete|device]" >&2
             return 1
             ;;
     esac
@@ -2657,11 +2663,30 @@ cmd_node() {
         images|check-images)
             cmd_image_check --fleet "$@"
             ;;
+        clients)
+            cmd_clients "$@"
+            ;;
         *)
-            echo "Usage: vpn node <list|add|remove|sync-users|test|check-images> [args]" >&2
+            echo "Usage: vpn node <list|add|remove|sync-users|clients|test|check-images> [args]" >&2
             return 1
             ;;
     esac
+}
+
+cmd_clients() {
+    local fm_script=""
+    if [[ -f "${VPN_DIR}/scripts/fleet-manager.py" ]]; then
+        fm_script="${VPN_DIR}/scripts/fleet-manager.py"
+    elif [[ -f "${REPO_ROOT}/scripts/fleet-manager.py" ]]; then
+        fm_script="${REPO_ROOT}/scripts/fleet-manager.py"
+    fi
+
+    if [[ -z "$fm_script" ]]; then
+        echo "Error: fleet-manager.py not found in ${VPN_DIR}/scripts or ${REPO_ROOT}/scripts" >&2
+        return 1
+    fi
+
+    run_python "$fm_script" --vpn-dir "$VPN_DIR" clients "$@"
 }
 
 cmd_adguard() {
@@ -2914,6 +2939,9 @@ main() {
             ;;
         doctor)
             cmd_doctor "$@"
+            ;;
+        clients)
+            cmd_clients "$@"
             ;;
         image)
             cmd_image "$@"

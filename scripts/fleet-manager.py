@@ -11,6 +11,8 @@ import subprocess
 import tarfile
 import io
 import time
+import warnings
+warnings.filterwarnings("ignore")
 from pathlib import Path
 
 GREEN = "\033[0;32m"
@@ -412,25 +414,412 @@ def node_sync_users(vpn_dir, target_node=None, quiet=False):
     if not quiet:
         print(f"[+] Synchronizing users {user_list} across fleet nodes...")
 
-    def find_cred(node_item):
-        srv_ip = node_item.get("server")
-        srv_name = node_item.get("name", "").lower()
-        for k, v in inventory.items():
-            if isinstance(v, dict) and v.get("ip") == srv_ip:
+def find_node_cred(node_item, inventory):
+    srv_ip = node_item.get("server")
+    srv_name = node_item.get("name", "").lower()
+    for k, v in inventory.items():
+        if isinstance(v, dict) and v.get("ip") == srv_ip:
+            return v
+    for k, v in inventory.items():
+        if not isinstance(v, dict):
+            continue
+        k_low = k.lower()
+        if srv_name and srv_name == k_low:
+            return v
+        if srv_name.startswith("node-"):
+            num = srv_name.replace("node-", "")
+            if num == "1" and k_low == "exit_node":
                 return v
-        for k, v in inventory.items():
-            if not isinstance(v, dict):
-                continue
-            k_low = k.lower()
-            if srv_name and srv_name == k_low:
+            elif f"exit_node_{num}" == k_low:
                 return v
-            if srv_name.startswith("node-"):
-                num = srv_name.replace("node-", "")
-                if num == "1" and k_low == "exit_node":
-                    return v
-                elif f"exit_node_{num}" == k_low:
-                    return v
+    return None
+
+def connect_node_ssh(node_item, inventory, jump_candidates=None, timeout=10):
+    try:
+        import paramiko
+    except ImportError:
         return None
+
+    cred = find_node_cred(node_item, inventory)
+    if not cred:
+        return None
+
+    n_ip = node_item.get("server")
+    c_user = cred.get("user", "root")
+    c_pwd = cred.get("password")
+    c_key = cred.get("key_filename") or cred.get("key")
+    c_port = cred.get("port", 22)
+
+    for attempt in range(2):
+        try:
+            ssh = paramiko.SSHClient()
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            kwargs = {"hostname": n_ip, "port": c_port, "username": c_user, "timeout": timeout, "banner_timeout": 30, "auth_timeout": 30}
+            if c_pwd:
+                kwargs["password"] = c_pwd
+            if c_key:
+                kwargs["key_filename"] = c_key
+            ssh.connect(**kwargs)
+            return ssh
+        except Exception:
+            time.sleep(1)
+
+    if jump_candidates:
+        for jc in jump_candidates:
+            j_ip = jc.get("ip")
+            if j_ip == n_ip:
+                continue
+            try:
+                j_ssh = paramiko.SSHClient()
+                j_ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                j_kwargs = {"hostname": j_ip, "port": jc.get("port", 22), "username": jc.get("user", "root"), "timeout": timeout, "banner_timeout": 30}
+                if jc.get("password"):
+                    j_kwargs["password"] = jc.get("password")
+                if jc.get("key"):
+                    j_kwargs["key_filename"] = jc.get("key")
+                j_ssh.connect(**j_kwargs)
+                transport = j_ssh.get_transport()
+                channel = transport.open_channel("direct-tcpip", (n_ip, c_port), ('127.0.0.1', 0))
+                ssh = paramiko.SSHClient()
+                ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                kwargs = {"hostname": n_ip, "username": c_user, "sock": channel, "timeout": timeout}
+                if c_pwd:
+                    kwargs["password"] = c_pwd
+                if c_key:
+                    kwargs["key_filename"] = c_key
+                ssh.connect(**kwargs)
+                return ssh
+            except Exception:
+                continue
+
+    return None
+
+COLLECTOR_SNIPPET = r'''
+import json, re, subprocess, os, time
+
+results = []
+active_ips = set()
+ss_sessions = {}
+
+try:
+    ss_out = subprocess.check_output(
+        "ss -tnp state established",
+        shell=True, text=True, stderr=subprocess.DEVNULL
+    )
+    for line in ss_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0] != "Recv-Q":
+            local_addr = parts[2]
+            peer = parts[3]
+            if ":" in peer:
+                ip = peer.rsplit(":", 1)[0]
+                if not ip.startswith("127.") and not ip.startswith("10.") and not ip.startswith("172.") and "8888" not in peer:
+                    active_ips.add(ip)
+                    if ("telemt" in line or "mtg" in line) and (":8443" in local_addr or ":443" in local_addr):
+                        ss_sessions[("user", "MTProto", ip)] = {
+                            "user": "user",
+                            "protocol": "MTProto",
+                            "client_ip": ip,
+                            "status": "Online",
+                            "last_seen": "Active",
+                            "target": "Telegram"
+                        }
+except Exception:
+    pass
+
+try:
+    log_out = subprocess.check_output(
+        ["docker", "logs", "--tail", "2500", "sing-box-vpn"],
+        text=True, stderr=subprocess.DEVNULL
+    )
+    conn_ips = {}
+    last_seen_ip = {}
+    re_from = re.compile(r'(?:(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+)?(?:INFO|DEBUG|TRACE)(?:\[\d+\])?\s+\[(\d+)\s+[^\]]+\]\s+inbound/([^\[]+)\[([^\]]+)\]:\s+inbound connection from\s+([0-9a-fA-F\.\:]+):(\d+)')
+    re_user = re.compile(r'(?:(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+)?(?:INFO|DEBUG|TRACE)(?:\[\d+\])?\s+\[(\d+)\s+[^\]]+\]\s+inbound/([^\[]+)\[([^\]]+)\]:\s+\[([^\]]+)\]\s+inbound connection to\s+(.*)')
+
+    proto_names = {
+        "vless": "Reality",
+        "vless-reality-in": "Reality",
+        "hysteria2": "Hysteria 2",
+        "hysteria2-in": "Hysteria 2",
+        "tuic": "TUIC",
+        "tuic-in": "TUIC",
+        "shadowtls": "ShadowTLS",
+        "shadowtls-in": "ShadowTLS",
+        "shadowsocks": "Shadowsocks",
+        "ss-in": "Shadowsocks"
+    }
+
+    recent_sessions = {}
+    for line in log_out.splitlines():
+        m_from = re_from.search(line)
+        if m_from:
+            ts, cid, proto_raw, in_tag, ip, port = m_from.groups()
+            conn_ips[cid] = (ip, ts, in_tag)
+            last_seen_ip[in_tag] = ip
+            continue
+        m_usr = re_user.search(line)
+        if m_usr:
+            ts, cid, proto_raw, in_tag, uname, dest = m_usr.groups()
+            ip = "-"
+            if cid in conn_ips:
+                ip, orig_ts, orig_tag = conn_ips[cid]
+            elif in_tag in last_seen_ip:
+                ip = last_seen_ip[in_tag]
+            
+            key = (uname, in_tag, ip)
+            proto_label = proto_names.get(in_tag, proto_names.get(proto_raw, in_tag))
+            time_str = (ts.split()[-1] if " " in ts else ts) if ts else "Recent"
+            status = "Online" if ip in active_ips else "Recent"
+            recent_sessions[key] = {
+                "user": uname,
+                "protocol": proto_label,
+                "client_ip": ip,
+                "status": status,
+                "last_seen": time_str,
+                "full_ts": ts or "",
+                "target": dest
+            }
+
+    results.extend(list(recent_sessions.values()))
+except Exception:
+    pass
+
+for sess in ss_sessions.values():
+    results.append(sess)
+
+try:
+    awg_out = subprocess.check_output(
+        "docker exec amnezia-awg2 awg show 2>/dev/null || docker exec amnezia-awg awg show 2>/dev/null || awg show 2>/dev/null || true",
+        shell=True, text=True, stderr=subprocess.DEVNULL
+    )
+    current_peer = None
+    for line in awg_out.splitlines():
+        line = line.strip()
+        if line.startswith("peer:"):
+            current_peer = {"protocol": "AmneziaWG"}
+        elif current_peer:
+            if line.startswith("endpoint:"):
+                ep = line.split(":", 1)[1].strip()
+                current_peer["client_ip"] = ep.rsplit(":", 1)[0] if ":" in ep else ep
+            elif line.startswith("allowed ips:"):
+                aip = line.split(":", 1)[1].strip().split("/")[0]
+                current_peer["user"] = f"awg-{aip}"
+            elif line.startswith("latest handshake:"):
+                hs = line.split(":", 1)[1].strip()
+                current_peer["last_seen"] = hs
+                current_peer["status"] = "Online" if ("second" in hs or ("minute" in hs and int(hs.split()[0]) < 3)) else "Idle"
+                if "user" in current_peer and current_peer.get("client_ip"):
+                    results.append(current_peer)
+                current_peer = None
+except Exception:
+    pass
+
+print(json.dumps({"active_ips": list(active_ips), "sessions": results}))
+'''
+
+def node_clients(vpn_dir, target_node=None, target_user=None, as_json=False, quiet=False):
+    import base64
+
+    vpn_p = Path(vpn_dir)
+    repo_p = Path(__file__).resolve().parent.parent
+
+    users_path = vpn_p / "users.json"
+    if not users_path.exists():
+        users_path = repo_p / "users.json"
+
+    users_map = {}
+    if users_path.exists():
+        try:
+            with open(users_path, "r", encoding="utf-8") as f:
+                udata = json.load(f)
+                for u in udata.get("users", []):
+                    uname = u.get("name")
+                    if u.get("awg", {}).get("ip"):
+                        users_map[u["awg"]["ip"].split("/")[0]] = uname
+                    devs = u.get("devices", {})
+                    if isinstance(devs, dict):
+                        for d_name, d in devs.items():
+                            if isinstance(d, dict) and d.get("ip"):
+                                users_map[d["ip"].split("/")[0]] = f"{uname} ({d_name})"
+                    elif isinstance(devs, list):
+                        for d in devs:
+                            if isinstance(d, dict) and d.get("ip"):
+                                users_map[d["ip"].split("/")[0]] = f"{uname} ({d.get('name', 'dev')})"
+        except Exception:
+            pass
+
+    nodes_data = load_nodes(vpn_dir)
+    nodes = nodes_data.get("nodes", [])
+
+    all_sessions = []
+    b64_payload = base64.b64encode(COLLECTOR_SNIPPET.encode()).decode()
+    run_cmd = f'python3 -c "import base64; exec(base64.b64decode(\'{b64_payload}\').decode())"'
+
+    if not nodes:
+        try:
+            local_out = subprocess.check_output(
+                ["python3", "-c", COLLECTOR_SNIPPET],
+                text=True, stderr=subprocess.DEVNULL
+            )
+            cdata = json.loads(local_out)
+            active_ips = set(cdata.get("active_ips", []))
+            for sess in cdata.get("sessions", []):
+                cip = sess.get("client_ip")
+                status = sess.get("status")
+                if not status:
+                    status = "Online" if cip in active_ips else "Recent"
+                sess["status"] = status
+                sess["node"] = "Local Node"
+                if sess.get("user", "").startswith("awg-"):
+                    raw_ip = sess["user"].replace("awg-", "")
+                    sess["user"] = users_map.get(raw_ip, sess["user"])
+                all_sessions.append(sess)
+        except Exception as e:
+            if not quiet:
+                print(f"[!] Error inspecting local node: {e}", file=sys.stderr)
+    else:
+        inventory = load_inventory(vpn_dir)
+        jump_candidates = []
+        if inventory:
+            for k, v in inventory.items():
+                if isinstance(v, dict) and "ru" not in k.lower():
+                    jump_candidates.append(v)
+
+        if not quiet and not as_json:
+            print("[+] Querying connected clients across fleet nodes...")
+
+        for n in nodes:
+            n_name = n.get("name", "Unknown")
+            n_ip = n.get("server", "Unknown")
+            if target_node:
+                if target_node.lower() != n_name.lower() and target_node != n_ip:
+                    continue
+
+            flag = n.get("country_flag", "")
+            disp = n.get("display_name", "")
+            node_title = f"{flag} {disp} ({n_name})".strip() if (flag or disp) else n_name
+
+            client = connect_node_ssh(n, inventory, jump_candidates=jump_candidates, timeout=8)
+            if not client:
+                if not quiet and target_node:
+                    print(f"[!] Could not connect to {n_name} ({n_ip})", file=sys.stderr)
+                continue
+
+            try:
+                stdin, stdout, stderr = client.exec_command(run_cmd, timeout=15)
+                raw_out = stdout.read().decode('utf-8').strip()
+                try:
+                    stderr.read()
+                    stdout.close()
+                    stderr.close()
+                    stdin.close()
+                except Exception:
+                    pass
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                if not raw_out:
+                    continue
+                cdata = json.loads(raw_out)
+                active_ips = set(cdata.get("active_ips", []))
+                for sess in cdata.get("sessions", []):
+                    cip = sess.get("client_ip")
+                    status = sess.get("status")
+                    if not status:
+                        status = "Online" if cip in active_ips else "Recent"
+                    sess["status"] = status
+                    sess["node"] = node_title
+                    if sess.get("user", "").startswith("awg-"):
+                        raw_ip = sess["user"].replace("awg-", "")
+                        sess["user"] = users_map.get(raw_ip, sess["user"])
+                    all_sessions.append(sess)
+            except Exception as ex:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    if target_user:
+        all_sessions = [s for s in all_sessions if s.get("user", "").lower() == target_user.lower()]
+
+    all_sessions.sort(key=lambda x: (0 if x.get("status") == "Online" else 1, x.get("node", "")))
+
+    if as_json:
+        print(json.dumps(all_sessions, indent=2, ensure_ascii=False))
+        return 0
+
+    print("\n==================================================================")
+    print("              Active VPN Clients & Fleet Sessions                 ")
+    print("==================================================================")
+
+    if not all_sessions:
+        print("No active or recent client connections detected.")
+        print("==================================================================\n")
+        return 0
+
+    header = f"{'USER':<14} {'NODE':<26} {'PROTOCOL':<14} {'CLIENT IP':<18} {'STATUS':<10} {'LAST SEEN':<10}"
+    print(header)
+    print("-" * len(header))
+
+    for s in all_sessions:
+        u = s.get("user", "-")
+        n = s.get("node", "-")
+        p = s.get("protocol", "-")
+        ip = s.get("client_ip", "-")
+        st = s.get("status", "-")
+        ls = s.get("last_seen", "-")
+
+        if st == "Online":
+            st_colored = f"{GREEN}{st}{NC}"
+        elif st == "Recent":
+            st_colored = f"{YELLOW}{st}{NC}"
+        else:
+            st_colored = st
+
+        print(f"{u:<14} {n:<26} {p:<14} {ip:<18} {st_colored:<19} {ls:<10}")
+
+    print("-" * len(header))
+    print(f"Total sessions: {len(all_sessions)}")
+    print("==================================================================\n")
+    return 0
+
+def node_sync_users(vpn_dir, target_node=None, quiet=False):
+    vpn_p = Path(vpn_dir)
+    repo_p = Path(__file__).resolve().parent.parent
+    users_path = vpn_p / "users.json"
+    if not users_path.exists():
+        users_path = repo_p / "users.json"
+    if not users_path.exists():
+        if not quiet:
+            print(f"[x] Error: users.json not found in {vpn_dir} or {repo_p}", file=sys.stderr)
+        return 1
+
+    try:
+        users_content = users_path.read_text(encoding="utf-8")
+        users_obj = json.loads(users_content)
+        user_list = [u.get("name") for u in users_obj.get("users", [])]
+    except Exception as e:
+        if not quiet:
+            print(f"[x] Error parsing users.json: {e}", file=sys.stderr)
+        return 1
+
+    data = load_nodes(vpn_dir)
+    nodes = data.get("nodes", [])
+    if not nodes:
+        if not quiet:
+            print("[!] No registered fleet nodes found to synchronize.")
+        return 0
+
+    inventory = load_inventory(vpn_dir)
+    if not inventory:
+        if not quiet:
+            print("[!] No server inventory (inventory.json or test-servers.local.json) found for SSH credentials.", file=sys.stderr)
+        return 1
+
+    if not quiet:
+        print(f"[+] Synchronizing users {user_list} across fleet nodes...")
 
     jump_candidates = []
     for k, v in inventory.items():
@@ -448,66 +837,10 @@ def node_sync_users(vpn_dir, target_node=None, quiet=False):
             if target_node.lower() != n_name.lower() and target_node != n_ip:
                 continue
 
-        cred = find_cred(n)
-        if not cred:
-            if not quiet:
-                print(f"[!] Warning: No SSH credentials found in inventory for {n_name} ({n_ip}). Skipping.")
-            fail_count += 1
-            continue
-
-        c_user = cred.get("user", "root")
-        c_pwd = cred.get("password")
-        c_key = cred.get("key_filename") or cred.get("key")
-        c_port = cred.get("port", 22)
-
-        client = None
-        for attempt in range(2):
-            try:
-                ssh = paramiko.SSHClient()
-                ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                kwargs = {"hostname": n_ip, "port": c_port, "username": c_user, "timeout": 10, "banner_timeout": 30, "auth_timeout": 30}
-                if c_pwd:
-                    kwargs["password"] = c_pwd
-                if c_key:
-                    kwargs["key_filename"] = c_key
-                ssh.connect(**kwargs)
-                client = ssh
-                break
-            except Exception:
-                time.sleep(1)
-
-        if not client:
-            for jc in jump_candidates:
-                j_ip = jc.get("ip")
-                if j_ip == n_ip:
-                    continue
-                try:
-                    j_ssh = paramiko.SSHClient()
-                    j_ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                    j_kwargs = {"hostname": j_ip, "port": jc.get("port", 22), "username": jc.get("user", "root"), "timeout": 10, "banner_timeout": 30}
-                    if jc.get("password"):
-                        j_kwargs["password"] = jc.get("password")
-                    if jc.get("key"):
-                        j_kwargs["key_filename"] = jc.get("key")
-                    j_ssh.connect(**j_kwargs)
-                    transport = j_ssh.get_transport()
-                    channel = transport.open_channel("direct-tcpip", (n_ip, c_port), ('127.0.0.1', 0))
-                    ssh = paramiko.SSHClient()
-                    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                    kwargs = {"hostname": n_ip, "username": c_user, "sock": channel, "timeout": 10}
-                    if c_pwd:
-                        kwargs["password"] = c_pwd
-                    if c_key:
-                        kwargs["key_filename"] = c_key
-                    ssh.connect(**kwargs)
-                    client = ssh
-                    break
-                except Exception:
-                    continue
-
+        client = connect_node_ssh(n, inventory, jump_candidates=jump_candidates, timeout=10)
         if not client:
             if not quiet:
-                print(f"[x] Connection failed to {n_name} ({n_ip}).", file=sys.stderr)
+                print(f"[!] Warning: No SSH connection possible for {n_name} ({n_ip}). Skipping.")
             fail_count += 1
             continue
 
@@ -571,6 +904,13 @@ def main():
     p_sync.add_argument("--node", default=None, help="Specific node name or IP (default: all nodes)")
     p_sync.add_argument("--quiet", action="store_true", help="Suppress non-error output")
 
+    # clients
+    p_clients = subparsers.add_parser("clients", help="Show active connected clients, nodes, and protocols")
+    p_clients.add_argument("--node", default=None, help="Filter by node name or IP")
+    p_clients.add_argument("--user", default=None, help="Filter by user name")
+    p_clients.add_argument("--json", action="store_true", help="Output as JSON")
+    p_clients.add_argument("--quiet", action="store_true", help="Suppress non-error output")
+
     args = parser.parse_args()
 
     vpn_dir = args.vpn_dir or os.environ.get("VPN_DIR", "/opt/vpn-installer")
@@ -583,6 +923,8 @@ def main():
         sys.exit(node_add(args.ip, name=args.name, user=args.user, password=args.password, key_path=args.key, port=args.port, vpn_dir=vpn_dir))
     elif args.subcommand == "sync-users":
         sys.exit(node_sync_users(vpn_dir, target_node=args.node, quiet=args.quiet))
+    elif args.subcommand == "clients":
+        sys.exit(node_clients(vpn_dir, target_node=args.node, target_user=args.user, as_json=args.json, quiet=args.quiet))
     else:
         parser.print_help()
         sys.exit(1)
