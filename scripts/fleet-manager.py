@@ -512,7 +512,8 @@ try:
             local_addr = parts[2]
             peer = parts[3]
             if ":" in peer:
-                ip = peer.rsplit(":", 1)[0]
+                raw_ip = peer.rsplit(":", 1)[0]
+                ip = raw_ip.strip("[]").replace("::ffff:", "")
                 if not ip.startswith("127.") and not ip.startswith("10.") and not ip.startswith("172.") and "8888" not in peer:
                     active_ips.add(ip)
                     if ("telemt" in line or "mtg" in line) and (":8443" in local_addr or ":443" in local_addr):
@@ -524,14 +525,24 @@ try:
                             "last_seen": "Active",
                             "target": "Telegram"
                         }
+                    elif "sing-box" in line and (local_addr.endswith(":443") or ":443" in local_addr or ":8443" in local_addr):
+                        ss_sessions[("user", "Reality", ip)] = {
+                            "user": "user",
+                            "protocol": "Reality",
+                            "client_ip": ip,
+                            "status": "Online",
+                            "last_seen": "Active",
+                            "target": "VPN"
+                        }
 except Exception:
     pass
 
 try:
     log_out = subprocess.check_output(
-        ["docker", "logs", "--tail", "2500", "sing-box-vpn"],
-        text=True, stderr=subprocess.DEVNULL
+        "docker logs --tail 2500 sing-box-vpn 2>&1",
+        shell=True, text=True
     )
+    log_out = re.sub(r'\\x1b\\[[0-9;]*[a-zA-Z]', '', log_out)
     conn_ips = {}
     last_seen_ip = {}
     re_from = re.compile(r'(?:(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+)?(?:INFO|DEBUG|TRACE)(?:\[\d+\])?\s+\[(\d+)\s+[^\]]+\]\s+inbound/([^\[]+)\[([^\]]+)\]:\s+inbound connection from\s+([0-9a-fA-F\.\:]+):(\d+)')
@@ -555,6 +566,7 @@ try:
         m_from = re_from.search(line)
         if m_from:
             ts, cid, proto_raw, in_tag, ip, port = m_from.groups()
+            ip = ip.strip("[]").replace("::ffff:", "")
             conn_ips[cid] = (ip, ts, in_tag)
             last_seen_ip[in_tag] = ip
             continue
@@ -580,6 +592,10 @@ try:
                 "full_ts": ts or "",
                 "target": dest
             }
+            # Remove generic fallback from ss_sessions if present
+            for k in list(ss_sessions.keys()):
+                if k[2] == ip:
+                    del ss_sessions[k]
 
     results.extend(list(recent_sessions.values()))
 except Exception:
