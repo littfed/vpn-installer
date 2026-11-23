@@ -613,10 +613,6 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             ],
             "rules": [
                 {
-                    "rule_set": "geosite-category-ads-all",
-                    "action": "reject"
-                },
-                {
                     "rule_set": "geosite-ru",
                     "server": "dns-direct"
                 }
@@ -654,12 +650,6 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             "default_http_client": "direct-client",
             "rule_set": [
                 {
-                    "tag": "geosite-category-ads-all",
-                    "type": "remote",
-                    "format": "binary",
-                    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs"
-                },
-                {
                     "tag": "geosite-ru",
                     "type": "remote",
                     "format": "binary",
@@ -683,10 +673,6 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
                 {
                     "port": 53,
                     "action": "hijack-dns"
-                },
-                {
-                    "rule_set": "geosite-category-ads-all",
-                    "outbound": "block"
                 },
                 {
                     "ip_is_private": True,
@@ -1162,7 +1148,6 @@ DST-PORT,22,DIRECT
 DST-PORT,465,DIRECT
 DST-PORT,587,DIRECT
 DST-PORT,25,DIRECT
-RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/REJECT.list,REJECT
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/YOUTUBE.list,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/GOOGLE.list,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/RUSSIA.list,DIRECT
@@ -1983,9 +1968,7 @@ def build_happ_routing_json():
         ],
         "ProxySites": [],
         "ProxyIp": [],
-        "BlockSites": [
-            "geosite:category-ads-all"
-        ],
+        "BlockSites": [],
         "BlockIp": [],
         "DomainStrategy": "IPIfNonMatch",
         "FakeDNS": "false",

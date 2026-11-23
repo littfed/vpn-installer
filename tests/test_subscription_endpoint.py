@@ -618,7 +618,7 @@ class TestSubscriptionEndpoint:
         assert "geoip:ru" in r_json["DirectIp"]
         assert "geosite:ru" not in r_json["DirectSites"]
         assert r_json["UseChunkFiles"] == "false"
-        assert "geosite:category-ads-all" in r_json["BlockSites"]
+        assert r_json["BlockSites"] == []
 
         link = sub_server.get_happ_routing_link()
         assert link.startswith("happ://routing/onadd/")
