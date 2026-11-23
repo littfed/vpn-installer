@@ -178,13 +178,6 @@ def get_nodes(manifest, vpn_dir=None, user=None):
             if n_name in excluded:
                 continue
 
-            if allowed is not None:
-                if "*" in allowed or "all" in allowed or n_name in allowed:
-                    filtered.append(n)
-                continue
-
-            # When allowed_nodes is not explicitly set:
-            # Check node status / tier / enabled:
             n_tier = str(n.get("tier", "prod")).lower()
             n_status = str(n.get("status", "active")).lower()
             n_enabled = n.get("enabled", True)
@@ -194,6 +187,29 @@ def get_nodes(manifest, vpn_dir=None, user=None):
                 or n_status in ("blocked", "disabled", "maintenance", "test")
                 or n_tier in ("test", "staging", "experimental", "blocked")
             )
+
+            if allowed is not None:
+                if n_name in allowed:
+                    # Explicitly requested by exact name
+                    filtered.append(n)
+                    continue
+                elif "*" in allowed or "all" in allowed:
+                    # Wildcard request: blocked, disabled, maintenance nodes are excluded
+                    if n_status in ("blocked", "disabled", "maintenance"):
+                        continue
+                    if is_restricted:
+                        if is_tester:
+                            filtered.append(n)
+                    else:
+                        filtered.append(n)
+                    continue
+                else:
+                    # Node not in allowed list
+                    continue
+
+            # When allowed_nodes is not explicitly set:
+            if n_status in ("blocked", "disabled", "maintenance"):
+                continue
 
             if is_restricted:
                 if is_tester:

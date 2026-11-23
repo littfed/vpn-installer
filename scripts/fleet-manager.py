@@ -267,11 +267,31 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
         # Sync users if present
         run_ssh("if [[ -f /opt/vpn-installer/users.json ]]; then bash /opt/vpn-installer/scripts/user-sync.sh; fi", check=False)
 
-        # 6. Retrieve remote manifest.json
+        # 6. Retrieve remote manifest.json & credentials
         print("[+] Retrieving remote node manifest.json...")
         manifest_remote = "/opt/vpn-installer/manifest.json"
         with sftp.file(manifest_remote, "r") as f:
             manifest_data = json.load(f)
+
+        protos = manifest_data.get("protocols", {})
+        hy2_proto = protos.get("hysteria2", {})
+        if hy2_proto.get("enabled") and not hy2_proto.get("pin_sha256"):
+            code, out, _ = run_ssh("openssl x509 -in /opt/vpn-installer/certs/fullchain.pem -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//;s/://g' | tr '[:upper:]' '[:lower:]' | tr -d ' \\r\\n'", check=False)
+            if code == 0 and out.strip():
+                hy2_proto["pin_sha256"] = out.strip()
+                print(f"[✓] Auto-detected Hysteria 2 certificate pin: {hy2_proto['pin_sha256']}")
+
+        # Test Cloudflare WARP egress reachability
+        warp_proto = protos.get("warp", {})
+        if warp_proto.get("enabled"):
+            print("[+] Testing remote Cloudflare WARP egress connectivity...")
+            rc, _, _ = run_ssh("timeout 3 bash -c 'cat < /dev/null > /dev/udp/162.159.192.1/2408' 2>/dev/null", check=False)
+            if rc != 0:
+                print("[!] Outbound Cloudflare Anycast UDP is blocked on this host. Disabling WARP & stopping watchdog...", file=sys.stderr)
+                warp_proto["enabled"] = False
+                warp_proto["profile"] = "disabled"
+                run_ssh("systemctl stop warp-watchdog.timer warp-watchdog.service 2>/dev/null || true", check=False)
+                run_ssh("systemctl disable warp-watchdog.timer warp-watchdog.service 2>/dev/null || true", check=False)
 
         sftp.close()
         ssh.close()
@@ -313,19 +333,14 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
             pass
         country_flag = get_country_flag(country_code)
 
-        protos = manifest_data.get("protocols", {})
-        hy2_proto = protos.get("hysteria2", {})
-        if hy2_proto.get("enabled") and not hy2_proto.get("pin_sha256"):
-            code, out, _ = run_ssh(client, "openssl x509 -in /opt/vpn-installer/certs/fullchain.pem -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//;s/://g' | tr '[:upper:]' '[:lower:]' | tr -d ' \\r\\n'")
-            if code == 0 and out.strip():
-                hy2_proto["pin_sha256"] = out.strip()
-
         node_entry = {
             "name": name,
             "display_name": next_dname,
             "country_code": country_code,
             "country_flag": country_flag,
             "server": ip,
+            "status": "active",
+            "tier": "prod",
             "protocols": protos
         }
 
@@ -338,6 +353,10 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
             existing[0]["country_code"] = existing[0].get("country_code") or country_code
             existing[0]["country_flag"] = existing[0].get("country_flag") or country_flag
             existing[0]["protocols"] = protos
+            if "status" not in existing[0]:
+                existing[0]["status"] = "active"
+            if "tier" not in existing[0]:
+                existing[0]["tier"] = "prod"
         else:
             nodes.append(node_entry)
 
@@ -900,6 +919,126 @@ def node_sync_users(vpn_dir, target_node=None, quiet=False):
         print(f"[✓] Fleet user sync finished: {synced_count} succeeded, {fail_count} failed.")
     return 0 if synced_count > 0 or fail_count == 0 else 1
 
+def node_verify(vpn_dir, target_node=None, as_json=False):
+    import socket
+    data = load_nodes(vpn_dir)
+    nodes = data.get("nodes", [])
+    if target_node:
+        nodes = [n for n in nodes if n.get("name") == target_node or n.get("server") == target_node]
+        if not nodes:
+            print(f"[x] Error: Node '{target_node}' not found.", file=sys.stderr)
+            return 1
+
+    inventory = load_inventory(vpn_dir)
+    results = []
+
+    print("\n==========================================================")
+    print("             Fleet Pre-Activation Verification            ")
+    print("==========================================================")
+
+    for n in nodes:
+        name = n.get("name", "Unknown")
+        ip = n.get("server", "")
+        status = n.get("status", "active")
+        tier = n.get("tier", "prod")
+        print(f"\n[*] Auditing Node {name} ({ip}) [current: {status}/{tier}]...")
+        node_res = {
+            "name": name,
+            "server": ip,
+            "checks": {},
+            "current_status": status,
+            "current_tier": tier
+        }
+
+        # Check 1: L4 Ingress TCP 443 Reachability (Reality)
+        l4_ok = True
+        try:
+            with socket.create_connection((ip, 443), timeout=3):
+                node_res["checks"]["tcp_443_reality"] = "PASS"
+                print(f"  [✓] L4 Ingress TCP 443 (Reality): Reachable")
+        except Exception as e:
+            l4_ok = False
+            node_res["checks"]["tcp_443_reality"] = f"FAIL ({e})"
+            print(f"  [!] L4 Ingress TCP 443 (Reality): UNREACHABLE ({e})")
+
+        # Check 2: Hysteria 2 TLS Pin Integrity
+        hy2 = n.get("protocols", {}).get("hysteria2", {})
+        if hy2.get("enabled"):
+            pin = hy2.get("pin_sha256")
+            if pin and len(pin) == 64:
+                node_res["checks"]["hy2_pin_sha256"] = "PASS"
+                print(f"  [✓] Hysteria 2 TLS Pin: Present ({pin[:8]}...{pin[-8:]})")
+            else:
+                node_res["checks"]["hy2_pin_sha256"] = "FAIL (Missing/invalid pin)"
+                print(f"  [!] Hysteria 2 TLS Pin: MISSING/INVALID (causes client err_connection_closed!)")
+
+        # Check 3: Remote Node Deep Audit (if SSH credentials available)
+        cred = find_node_cred(n, inventory)
+        if cred:
+            client = connect_node_ssh(n, inventory, timeout=5)
+            if client:
+                try:
+                    # Check core Docker containers
+                    stdin, stdout, stderr = client.exec_command("docker ps --format '{{.Names}}: {{.Status}}' 2>/dev/null", timeout=10)
+                    containers_out = stdout.read().decode().strip()
+                    has_singbox = any("sing-box" in c and "Up" in c for c in containers_out.splitlines())
+                    if has_singbox:
+                        print(f"  [✓] Core Containers: sing-box is running")
+                        node_res["checks"]["containers"] = "PASS"
+                    else:
+                        print(f"  [!] Core Containers: sing-box container is NOT running!")
+                        node_res["checks"]["containers"] = "FAIL"
+
+                    # Check WARP & Watchdog configuration
+                    warp_enabled = n.get("protocols", {}).get("warp", {}).get("enabled", False)
+                    stdin, stdout, stderr = client.exec_command("systemctl is-active warp-watchdog.timer 2>/dev/null", timeout=10)
+                    watchdog_active = "active" in stdout.read().decode().strip().lower()
+
+                    if watchdog_active and not warp_enabled:
+                        print(f"  [!] Watchdog: warp-watchdog.timer is active but WARP is disabled!")
+                        node_res["checks"]["watchdog"] = "WARNING"
+                    elif watchdog_active and warp_enabled:
+                        stdin, stdout, stderr = client.exec_command("curl -s --connect-timeout 3 https://cloudflare.com/cdn-cgi/trace 2>/dev/null", timeout=10)
+                        trace_out = stdout.read().decode()
+                        if "warp=on" in trace_out:
+                            print(f"  [✓] WARP Egress: Connected and healthy (warp=on)")
+                            node_res["checks"]["warp_egress"] = "PASS"
+                        else:
+                            print(f"  [!] WARP Egress: FAILING! Watchdog will periodically restart Sing-box!")
+                            node_res["checks"]["warp_egress"] = "FAIL"
+                    else:
+                        print(f"  [✓] WARP Egress: Disabled, direct egress clean")
+                        node_res["checks"]["warp_egress"] = "DISABLED"
+
+                    client.close()
+                except Exception as ex:
+                    print(f"  [!] Remote SSH audit error: {ex}")
+            else:
+                print(f"  [-] SSH connection unreachable")
+        else:
+            print(f"  [-] SSH credentials not in inventory (remote inspection skipped)")
+
+        # Evaluate final verdict
+        if not l4_ok:
+            node_res["verdict"] = "BLOCKED (TSPU/Network Drop)"
+            node_res["recommended_action"] = "Set status='blocked', tier='test'"
+            print(f"  => VERDICT: BLOCKED (Traffic dropped at carrier/DPI level)")
+        elif "FAIL" in str(node_res["checks"]):
+            node_res["verdict"] = "DEGRADED (Defects detected)"
+            node_res["recommended_action"] = "Fix defects before activating"
+            print(f"  => VERDICT: DEGRADED (Check failed tests above)")
+        else:
+            node_res["verdict"] = "READY (All systems operational)"
+            node_res["recommended_action"] = "Safe to mark status='active', tier='prod'"
+            print(f"  => VERDICT: READY (Safe for production subscriber traffic)")
+
+        results.append(node_res)
+
+    print("\n==========================================================")
+    if as_json:
+        print(json.dumps(results, indent=2))
+    return 0
+
 def main():
     parser = argparse.ArgumentParser(description="Fleet Node Manager CLI")
     parser.add_argument("--vpn-dir", default=None, help="VPN directory")
@@ -934,6 +1073,11 @@ def main():
     p_clients.add_argument("--json", action="store_true", help="Output as JSON")
     p_clients.add_argument("--quiet", action="store_true", help="Suppress non-error output")
 
+    # verify
+    p_verify = subparsers.add_parser("verify", help="Run pre-activation verification audit on nodes")
+    p_verify.add_argument("node", nargs="?", default=None, help="Specific node name or IP (default: all nodes)")
+    p_verify.add_argument("--json", action="store_true", help="Output as JSON")
+
     args = parser.parse_args()
 
     vpn_dir = args.vpn_dir or os.environ.get("VPN_DIR", "/opt/vpn-installer")
@@ -948,6 +1092,8 @@ def main():
         sys.exit(node_sync_users(vpn_dir, target_node=args.node, quiet=args.quiet))
     elif args.subcommand == "clients":
         sys.exit(node_clients(vpn_dir, target_node=args.node, target_user=args.user, as_json=args.json, quiet=args.quiet))
+    elif args.subcommand == "verify":
+        sys.exit(node_verify(vpn_dir, target_node=args.node, as_json=args.json))
     else:
         parser.print_help()
         sys.exit(1)

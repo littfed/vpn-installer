@@ -2666,8 +2666,11 @@ cmd_node() {
         clients)
             cmd_clients "$@"
             ;;
+        verify)
+            run_python "$fm_script" --vpn-dir "$VPN_DIR" verify "$@"
+            ;;
         *)
-            echo "Usage: vpn node <list|add|remove|sync-users|clients|test|check-images> [args]" >&2
+            echo "Usage: vpn node <list|add|remove|sync-users|clients|test|check-images|verify> [args]" >&2
             return 1
             ;;
     esac
