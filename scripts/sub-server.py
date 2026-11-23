@@ -188,34 +188,34 @@ def get_nodes(manifest, vpn_dir=None, user=None):
                 or n_tier in ("test", "staging", "experimental", "blocked")
             )
 
-            if allowed is not None:
-                if n_name in allowed:
-                    # Explicitly requested by exact name
-                    filtered.append(n)
-                    continue
-                elif "*" in allowed or "all" in allowed:
-                    # Wildcard request: blocked, disabled, maintenance nodes are excluded
-                    if n_status in ("blocked", "disabled", "maintenance"):
-                        continue
-                    if is_restricted:
-                        if is_tester:
-                            filtered.append(n)
-                    else:
-                        filtered.append(n)
-                    continue
-                else:
-                    # Node not in allowed list
-                    continue
-
-            # When allowed_nodes is not explicitly set:
-            if n_status in ("blocked", "disabled", "maintenance"):
+            # 1. Explicit request by exact node name in allowed_nodes
+            if allowed is not None and n_name in allowed:
+                filtered.append(n)
                 continue
 
-            if is_restricted:
+            # 2. Wildcard request ("*" or "all") in allowed_nodes
+            if allowed is not None and ("*" in allowed or "all" in allowed):
                 if is_tester:
+                    # Testers / admins receive ALL fleet nodes including test and blocked ones
+                    if n_status != "disabled" and n_enabled is not False:
+                        filtered.append(n)
+                else:
+                    # Regular prod users only receive active, unrestricted nodes
+                    if not is_restricted and n_status == "active":
+                        filtered.append(n)
+                continue
+
+            # 3. If allowed list is specified, but node is not in it
+            if allowed is not None:
+                continue
+
+            # 4. Default when allowed_nodes is not specified (None):
+            if is_tester:
+                if n_status != "disabled" and n_enabled is not False:
                     filtered.append(n)
             else:
-                filtered.append(n)
+                if not is_restricted and n_status == "active":
+                    filtered.append(n)
 
         if filtered:
             return filtered
