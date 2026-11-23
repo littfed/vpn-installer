@@ -308,6 +308,200 @@ def node_add(ip, name=None, user="root", password=None, key_path=None, port=22, 
             pass
         return 1
 
+def load_inventory(vpn_dir):
+    vpn_p = Path(vpn_dir)
+    repo_p = Path(__file__).resolve().parent.parent
+    candidates = [
+        vpn_p / "inventory.json",
+        vpn_p / "test-servers.local.json",
+        repo_p / "test-servers.local.json",
+        repo_p / "inventory.json",
+    ]
+    for c in candidates:
+        if c.exists():
+            try:
+                with open(c, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    return data.get("servers", data)
+            except Exception:
+                pass
+    return {}
+
+def node_sync_users(vpn_dir, target_node=None, quiet=False):
+    vpn_p = Path(vpn_dir)
+    repo_p = Path(__file__).resolve().parent.parent
+    users_path = vpn_p / "users.json"
+    if not users_path.exists():
+        users_path = repo_p / "users.json"
+    if not users_path.exists():
+        if not quiet:
+            print(f"[x] Error: users.json not found in {vpn_dir} or {repo_p}", file=sys.stderr)
+        return 1
+
+    try:
+        users_content = users_path.read_text(encoding="utf-8")
+        users_obj = json.loads(users_content)
+        user_list = [u.get("name") for u in users_obj.get("users", [])]
+    except Exception as e:
+        if not quiet:
+            print(f"[x] Error parsing users.json: {e}", file=sys.stderr)
+        return 1
+
+    data = load_nodes(vpn_dir)
+    nodes = data.get("nodes", [])
+    if not nodes:
+        if not quiet:
+            print("[!] No registered fleet nodes found to synchronize.")
+        return 0
+
+    inventory = load_inventory(vpn_dir)
+    if not inventory:
+        if not quiet:
+            print("[!] No server inventory (inventory.json or test-servers.local.json) found for SSH credentials.", file=sys.stderr)
+        return 1
+
+    try:
+        import paramiko
+    except ImportError:
+        if not quiet:
+            print("[x] Error: paramiko is required for fleet user sync.", file=sys.stderr)
+        return 1
+
+    if not quiet:
+        print(f"[+] Synchronizing users {user_list} across fleet nodes...")
+
+    def find_cred(node_item):
+        srv_ip = node_item.get("server")
+        srv_name = node_item.get("name", "").lower()
+        for k, v in inventory.items():
+            if isinstance(v, dict) and v.get("ip") == srv_ip:
+                return v
+        for k, v in inventory.items():
+            if not isinstance(v, dict):
+                continue
+            k_low = k.lower()
+            if srv_name and srv_name == k_low:
+                return v
+            if srv_name.startswith("node-"):
+                num = srv_name.replace("node-", "")
+                if num == "1" and k_low == "exit_node":
+                    return v
+                elif f"exit_node_{num}" == k_low:
+                    return v
+        return None
+
+    jump_candidates = []
+    for k, v in inventory.items():
+        if isinstance(v, dict) and "ru" not in k.lower():
+            jump_candidates.append(v)
+
+    synced_count = 0
+    fail_count = 0
+
+    for n in nodes:
+        n_name = n.get("name", "Unknown")
+        n_ip = n.get("server", "Unknown")
+
+        if target_node:
+            if target_node.lower() != n_name.lower() and target_node != n_ip:
+                continue
+
+        cred = find_cred(n)
+        if not cred:
+            if not quiet:
+                print(f"[!] Warning: No SSH credentials found in inventory for {n_name} ({n_ip}). Skipping.")
+            fail_count += 1
+            continue
+
+        c_user = cred.get("user", "root")
+        c_pwd = cred.get("password")
+        c_key = cred.get("key_filename") or cred.get("key")
+        c_port = cred.get("port", 22)
+
+        client = None
+        for attempt in range(2):
+            try:
+                ssh = paramiko.SSHClient()
+                ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                kwargs = {"hostname": n_ip, "port": c_port, "username": c_user, "timeout": 10, "banner_timeout": 30, "auth_timeout": 30}
+                if c_pwd:
+                    kwargs["password"] = c_pwd
+                if c_key:
+                    kwargs["key_filename"] = c_key
+                ssh.connect(**kwargs)
+                client = ssh
+                break
+            except Exception:
+                time.sleep(1)
+
+        if not client:
+            for jc in jump_candidates:
+                j_ip = jc.get("ip")
+                if j_ip == n_ip:
+                    continue
+                try:
+                    j_ssh = paramiko.SSHClient()
+                    j_ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                    j_kwargs = {"hostname": j_ip, "port": jc.get("port", 22), "username": jc.get("user", "root"), "timeout": 10, "banner_timeout": 30}
+                    if jc.get("password"):
+                        j_kwargs["password"] = jc.get("password")
+                    if jc.get("key"):
+                        j_kwargs["key_filename"] = jc.get("key")
+                    j_ssh.connect(**j_kwargs)
+                    transport = j_ssh.get_transport()
+                    channel = transport.open_channel("direct-tcpip", (n_ip, c_port), ('127.0.0.1', 0))
+                    ssh = paramiko.SSHClient()
+                    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                    kwargs = {"hostname": n_ip, "username": c_user, "sock": channel, "timeout": 10}
+                    if c_pwd:
+                        kwargs["password"] = c_pwd
+                    if c_key:
+                        kwargs["key_filename"] = c_key
+                    ssh.connect(**kwargs)
+                    client = ssh
+                    break
+                except Exception:
+                    continue
+
+        if not client:
+            if not quiet:
+                print(f"[x] Connection failed to {n_name} ({n_ip}).", file=sys.stderr)
+            fail_count += 1
+            continue
+
+        try:
+            sftp = client.open_sftp()
+            with sftp.file('/opt/vpn-installer/users.json', 'w') as f:
+                f.write(users_content)
+            sftp.chmod('/opt/vpn-installer/users.json', 0o600)
+            sftp.close()
+
+            sync_cmd = "bash /opt/vpn-installer/scripts/user-sync.sh && (docker compose -f /opt/vpn-installer/docker-compose.yml kill -s HUP sing-box || docker restart sing-box-vpn || true)"
+            stdin, stdout, stderr = client.exec_command(sync_cmd, timeout=30)
+            rc = stdout.channel.recv_exit_status()
+            if rc == 0:
+                if not quiet:
+                    print(f"[✓] {n_name} ({n_ip}): users.json synced and sing-box reloaded.")
+                synced_count += 1
+            else:
+                err_msg = stderr.read().decode('utf-8').strip()
+                if not quiet:
+                    print(f"[!] {n_name} ({n_ip}): user-sync.sh returned exit code {rc}: {err_msg}", file=sys.stderr)
+                fail_count += 1
+            client.close()
+        except Exception as ex:
+            if not quiet:
+                print(f"[x] Error during sync on {n_name} ({n_ip}): {ex}", file=sys.stderr)
+            fail_count += 1
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    if not quiet:
+        print(f"[✓] Fleet user sync finished: {synced_count} succeeded, {fail_count} failed.")
+    return 0 if synced_count > 0 or fail_count == 0 else 1
+
 def main():
     parser = argparse.ArgumentParser(description="Fleet Node Manager CLI")
     parser.add_argument("--vpn-dir", default=None, help="VPN directory")
@@ -330,6 +524,11 @@ def main():
     p_add.add_argument("--key", default=None, help="Remote SSH private key path")
     p_add.add_argument("--port", type=int, default=22, help="Remote SSH port")
 
+    # sync-users
+    p_sync = subparsers.add_parser("sync-users", help="Synchronize users.json and reload sing-box across fleet nodes")
+    p_sync.add_argument("--node", default=None, help="Specific node name or IP (default: all nodes)")
+    p_sync.add_argument("--quiet", action="store_true", help="Suppress non-error output")
+
     args = parser.parse_args()
 
     vpn_dir = args.vpn_dir or os.environ.get("VPN_DIR", "/opt/vpn-installer")
@@ -340,6 +539,8 @@ def main():
         sys.exit(node_remove(args.name, vpn_dir))
     elif args.subcommand == "add":
         sys.exit(node_add(args.ip, name=args.name, user=args.user, password=args.password, key_path=args.key, port=args.port, vpn_dir=vpn_dir))
+    elif args.subcommand == "sync-users":
+        sys.exit(node_sync_users(vpn_dir, target_node=args.node, quiet=args.quiet))
     else:
         parser.print_help()
         sys.exit(1)
