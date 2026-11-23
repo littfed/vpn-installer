@@ -627,5 +627,85 @@ class TestSubscriptionEndpoint:
         assert decoded["Name"] == "Bypass-Russia"
         assert decoded["RouteOrder"] == "block-direct-proxy"
 
+    def test_user_node_filtering_and_tiered_subscriptions(self, tmp_path):
+        """User with restricted allowed_nodes or prod tier gets only allowed/unblocked nodes; tester gets all."""
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        nodes_data = {
+            "nodes": [
+                {
+                    "name": "Node-1",
+                    "ip": "1.1.1.1",
+                    "tier": "prod",
+                    "status": "active",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "k1", "short_id": "s1"}
+                    }
+                },
+                {
+                    "name": "Node-2",
+                    "ip": "2.2.2.2",
+                    "tier": "prod",
+                    "status": "active",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "k2", "short_id": "s2"}
+                    }
+                },
+                {
+                    "name": "Node-5",
+                    "ip": "5.5.5.5",
+                    "tier": "test",
+                    "status": "blocked",
+                    "protocols": {
+                        "vless_reality": {"enabled": True, "port": 443, "public_key": "k5", "short_id": "s5"}
+                    }
+                }
+            ]
+        }
+        nodes_file = tmp_path / "nodes.json"
+        nodes_file.write_text(json.dumps(nodes_data), encoding="utf-8")
+
+        manifest = {"server": {"domain": "test.vpn"}, "protocols": {}}
+
+        # User 1: Regular prod user (no allowed_nodes specified)
+        user_prod = {"name": "alice", "uuid": "uuid-1", "tier": "prod"}
+        prod_nodes = sub_server.get_nodes(manifest, vpn_dir=str(tmp_path), user=user_prod)
+        assert [n["name"] for n in prod_nodes] == ["Node-1", "Node-2"]
+
+        # User 2: User with explicit allowed_nodes
+        user_explicit = {"name": "bob", "uuid": "uuid-2", "allowed_nodes": ["Node-1"]}
+        bob_nodes = sub_server.get_nodes(manifest, vpn_dir=str(tmp_path), user=user_explicit)
+        assert [n["name"] for n in bob_nodes] == ["Node-1"]
+
+        # User 3: Tester user with tier: test
+        user_tester = {"name": "tester", "uuid": "uuid-3", "tier": "test"}
+        tester_nodes = sub_server.get_nodes(manifest, vpn_dir=str(tmp_path), user=user_tester)
+        assert [n["name"] for n in tester_nodes] == ["Node-1", "Node-2", "Node-5"]
+
+        # Test Sing-box config generation respects filtering
+        sb_prod = json.loads(sub_server.build_singbox_json(manifest, user_prod, vpn_dir=str(tmp_path)))
+        sb_prod_tags = [o["tag"] for o in sb_prod["outbounds"] if o["type"] == "vless"]
+        assert sb_prod_tags == ["Node-1-Reality", "Node-2-Reality"]
+
+        sb_test = json.loads(sub_server.build_singbox_json(manifest, user_tester, vpn_dir=str(tmp_path)))
+        sb_test_tags = [o["tag"] for o in sb_test["outbounds"] if o["type"] == "vless"]
+        assert sb_test_tags == ["Node-1-Reality", "Node-2-Reality", "Node-5-Reality"]
+
+        # Test Happ Base64 URIs respect filtering
+        happ_prod = base64.b64decode(sub_server.build_base64_uris(manifest, user_prod, vpn_dir=str(tmp_path), is_happ=True)).decode()
+        assert "1.1.1.1" in happ_prod
+        assert "2.2.2.2" in happ_prod
+        assert "5.5.5.5" not in happ_prod
+
+        happ_test = base64.b64decode(sub_server.build_base64_uris(manifest, user_tester, vpn_dir=str(tmp_path), is_happ=True)).decode()
+        assert "5.5.5.5" in happ_test
+
+
 
 

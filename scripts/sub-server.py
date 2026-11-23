@@ -57,7 +57,7 @@ def load_node_health(vpn_dir=None):
 _CACHED_NODES = None
 
 
-def get_nodes(manifest, vpn_dir=None):
+def get_nodes(manifest, vpn_dir=None, user=None):
     global _CACHED_NODES
     nodes = None
     if vpn_dir:
@@ -101,6 +101,48 @@ def get_nodes(manifest, vpn_dir=None):
             if not hy2.get("pin_sha256"):
                 hy2["pin_sha256"] = local_pin
 
+    if user:
+        allowed = user.get("allowed_nodes")
+        excluded = user.get("excluded_nodes", [])
+        is_tester = (
+            user.get("tier") in ("test", "tester", "all", "staging", "dev")
+            or user.get("role") in ("tester", "admin", "dev")
+            or user.get("is_tester") is True
+            or user.get("name") in ("tester", "test", "beta")
+        )
+
+        filtered = []
+        for n in nodes:
+            n_name = n.get("name", "")
+            if n_name in excluded:
+                continue
+
+            if allowed is not None:
+                if "*" in allowed or "all" in allowed or n_name in allowed:
+                    filtered.append(n)
+                continue
+
+            # When allowed_nodes is not explicitly set:
+            # Check node status / tier / enabled:
+            n_tier = str(n.get("tier", "prod")).lower()
+            n_status = str(n.get("status", "active")).lower()
+            n_enabled = n.get("enabled", True)
+
+            is_restricted = (
+                n_enabled is False
+                or n_status in ("blocked", "disabled", "maintenance", "test")
+                or n_tier in ("test", "staging", "experimental", "blocked")
+            )
+
+            if is_restricted:
+                if is_tester:
+                    filtered.append(n)
+            else:
+                filtered.append(n)
+
+        if filtered:
+            return filtered
+
     return nodes
 
 
@@ -108,7 +150,7 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -281,7 +323,7 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -635,7 +677,7 @@ def generate_qr_svg(text):
 
 
 def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device=None, return_meta=False, clean_for_amnezia=False):
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -767,7 +809,7 @@ def build_awg_conf(manifest, user, vpn_dir=None, target_node=None, target_device
 
 
 def build_awg_zip(manifest, user, vpn_dir=None):
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     awg_nodes = [n for n in nodes if n.get("protocols", {}).get("amneziawg", {}).get("enabled", True)]
     if not awg_nodes and nodes:
         awg_nodes = nodes
@@ -815,7 +857,7 @@ def quncompress_amnezia(payload: str) -> bytes:
 
 
 def build_amnezia_config(manifest, user, vpn_dir=None, target_node=None, target_device=None):
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     awg_nodes = [n for n in nodes if n.get("protocols", {}).get("amneziawg", {}).get("enabled", True)]
     if not awg_nodes and nodes:
         awg_nodes = nodes
@@ -957,7 +999,7 @@ def build_shadowrocket_conf(manifest, user, vpn_dir=None, base_url=""):
     uuid = user.get("uuid", "")
     password = user.get("password", "")
     token = user.get("sub_token", "")
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -1129,7 +1171,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     password = user.get("password", "")
     clash_secret = get_clash_api_secret(user)
 
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -1578,7 +1620,7 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
 
 
 def build_telegram_cards_html(manifest, user, vpn_dir=None):
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -1685,7 +1727,7 @@ def build_telegram_cards_html(manifest, user, vpn_dir=None):
 
 
 def build_telegram_portal_html(manifest, user, vpn_dir=None, base_url=""):
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     mtp_nodes = []
     for node in nodes:
         mtp = node.get("protocols", {}).get("mtproto", {})
@@ -1884,7 +1926,7 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
-    nodes = get_nodes(manifest, vpn_dir)
+    nodes = get_nodes(manifest, vpn_dir, user)
     health_data = load_node_health(vpn_dir)
     nodes_health = health_data.get("nodes", {})
 
@@ -2041,7 +2083,7 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         for u in users_data.get("users", []):
             if u.get("sub_token") == token:
                 if u.get("status") == "active":
-                    target_user = u
+                    target_user = dict(u)
                 break
 
         if not target_user:
@@ -2050,6 +2092,13 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"Not Found\n")
             return
+
+        # Query parameter overrides: ?all=1, ?tier=test, ?nodes=Node-1,Node-4
+        if query.get("all", [None])[0] in ("1", "true", "yes") or query.get("tier", [None])[0] in ("test", "all"):
+            target_user["allowed_nodes"] = ["*"]
+            target_user["is_tester"] = True
+        elif query.get("nodes", [None])[0]:
+            target_user["allowed_nodes"] = [x.strip() for x in query["nodes"][0].split(",") if x.strip()]
 
         fmt = query.get("format", [None])[0]
         user_agent = self.headers.get("User-Agent", "")

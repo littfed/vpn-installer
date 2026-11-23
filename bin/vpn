@@ -332,10 +332,32 @@ trigger_sync() {
 }
 
 cmd_user_add() {
-    local username="${1:-}"
+    local username=""
+    local tier="prod"
+    local nodes_arg=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --tier)
+                tier="${2:-prod}"
+                shift 2 || shift
+                ;;
+            --nodes)
+                nodes_arg="${2:-}"
+                shift 2 || shift
+                ;;
+            *)
+                if [[ -z "$username" ]]; then
+                    username="$1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
     if [[ -z "$username" ]]; then
         echo "Error: Username is required." >&2
-        echo "Usage: vpn user add <name>" >&2
+        echo "Usage: vpn user add <name> [--tier prod|test] [--nodes <node1,node2|*>]" >&2
         return 1
     fi
 
@@ -357,6 +379,8 @@ from datetime import datetime, timezone
 users_file = sys.argv[1]
 username = sys.argv[2]
 manifest_file = sys.argv[3] if len(sys.argv) > 3 else ""
+tier = sys.argv[4] if len(sys.argv) > 4 else "prod"
+nodes_arg = sys.argv[5] if len(sys.argv) > 5 else ""
 
 data = {"users": []}
 if os.path.exists(users_file):
@@ -531,8 +555,14 @@ new_user = {
         "device-2": dev2
     },
     "status": "active",
+    "tier": tier,
     "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 }
+
+if nodes_arg:
+    new_user["allowed_nodes"] = [x.strip() for x in nodes_arg.split(",") if x.strip()]
+elif tier in ("test", "tester", "all") or username in ("tester", "test", "beta"):
+    new_user["allowed_nodes"] = ["*"]
 
 users.append(new_user)
 data["users"] = users
@@ -542,7 +572,7 @@ with open(tmp_users, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2, ensure_ascii=False)
 os.replace(tmp_users, users_file)
 print(new_user["uuid"])
-' "$users_file" "$username" "$MANIFEST_FILE" 2>&1)
+' "$users_file" "$username" "$MANIFEST_FILE" "$tier" "$nodes_arg" 2>&1)
     local py_exit=$?
     set -e
 
@@ -586,14 +616,15 @@ if not users:
     print("No users found.")
     sys.exit(0)
 
-print(f"NAME                 STATUS     CREATED AT             UUID")
-print("-" * 86)
+print(f"NAME                 STATUS     TIER       CREATED AT             UUID")
+print("-" * 97)
 for u in users:
     n = u.get("name", "")
     s = u.get("status", "")
+    t = u.get("tier", "prod")
     c = u.get("created_at", "")
     uid = u.get("uuid", "")
-    print(f"{n:<20} {s:<10} {c:<22} {uid}")
+    print(f"{n:<20} {s:<10} {t:<10} {c:<22} {uid}")
 ' "$users_file"
 }
 
@@ -961,6 +992,8 @@ if awg_proto and user_awg and user_awg.get("private_key"):
 out = {
     "name": username,
     "status": user.get("status", "active"),
+    "tier": user.get("tier", "prod"),
+    "allowed_nodes": user.get("allowed_nodes", ["* (default)"]),
     "uuid": uuid,
     "vless_uri": vless_uri,
     "hy2_uri": hy2_uri,
@@ -982,7 +1015,7 @@ print(json.dumps(out))
         return 1
     fi
 
-    local vless_uri hy2_uri tuic_uri tg_uri tg_proxies_json user_status user_uuid sub_url awg_conf selected_device devices_summary
+    local vless_uri hy2_uri tuic_uri tg_uri tg_proxies_json user_status user_uuid sub_url awg_conf selected_device devices_summary user_tier user_nodes
     vless_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['vless_uri'])")
     hy2_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['hy2_uri'])")
     tuic_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('tuic_uri', ''))")
@@ -990,6 +1023,8 @@ print(json.dumps(out))
     tg_proxies_json=$(echo "$py_output" | run_python -c "import json, sys; print(json.dumps(json.load(sys.stdin).get('tg_proxies', [])))")
     sub_url=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('sub_url', ''))")
     user_status=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['status'])")
+    user_tier=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('tier', 'prod'))")
+    user_nodes=$(echo "$py_output" | run_python -c "import json, sys; n = json.load(sys.stdin).get('allowed_nodes', ['* (default)']); print(', '.join(n) if isinstance(n, list) else str(n))")
     user_uuid=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['uuid'])")
     awg_conf=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('awg_conf', ''))")
     selected_device=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('selected_device', 'device-1'))")
@@ -997,6 +1032,8 @@ print(json.dumps(out))
 
     echo "=========================================================="
     echo "User:   $username ($user_status)"
+    echo "Tier:   $user_tier"
+    echo "Nodes:  $user_nodes"
     echo "UUID:   $user_uuid"
     echo "=========================================================="
     echo ""
@@ -1896,6 +1933,78 @@ print("ok")
     echo "User '$username' deleted successfully."
 }
 
+cmd_user_nodes() {
+    local username="${1:-}"
+    local nodes_arg="${2:-}"
+    if [[ -z "$username" ]]; then
+        echo "Error: Username is required." >&2
+        echo "Usage: vpn user nodes <name> [node1,node2|*]" >&2
+        return 1
+    fi
+
+    local users_file="${VPN_DIR}/users.json"
+    if [[ ! -f "$users_file" ]]; then
+        echo "Error: Users file not found." >&2
+        return 1
+    fi
+
+    set +e
+    local py_res
+    py_res=$(run_python -c '
+import json, sys, os
+
+users_file = sys.argv[1]
+username = sys.argv[2]
+nodes_arg = sys.argv[3] if len(sys.argv) > 3 else None
+
+try:
+    with open(users_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except Exception as e:
+    sys.exit(f"Error reading users.json: {e}")
+
+users = data.get("users", [])
+target = None
+for u in users:
+    if u.get("name") == username:
+        target = u
+        break
+
+if not target:
+    sys.exit(f"Error: User \"{username}\" not found.")
+
+if nodes_arg is None or nodes_arg == "":
+    allowed = target.get("allowed_nodes", ["* (default)"])
+    tier_val = target.get("tier", "prod")
+    print(f"User:  {username}")
+    print(f"Tier:  {tier_val}")
+    print(f"Nodes: {json.dumps(allowed)}")
+else:
+    if nodes_arg == "*":
+        target["allowed_nodes"] = ["*"]
+    else:
+        target["allowed_nodes"] = [x.strip() for x in nodes_arg.split(",") if x.strip()]
+    tmp_file = users_file + ".tmp." + str(os.getpid())
+    with open(tmp_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp_file, users_file)
+    res_json = json.dumps(target["allowed_nodes"])
+    print(f"Updated allowed_nodes for user \"{username}\": {res_json}")
+' "$users_file" "$username" "$nodes_arg" 2>&1)
+    local py_exit=$?
+    set -e
+
+    if [[ $py_exit -ne 0 ]]; then
+        echo "$py_res" >&2
+        return 1
+    fi
+
+    echo "$py_res"
+    if [[ -n "$nodes_arg" ]]; then
+        trigger_sync
+    fi
+}
+
 cmd_user() {
     local action="${1:-}"
     shift || true
@@ -1909,6 +2018,9 @@ cmd_user() {
             ;;
         show)
             cmd_user_show "$@"
+            ;;
+        nodes)
+            cmd_user_nodes "$@"
             ;;
         suspend)
             cmd_user_suspend "$@"
@@ -1930,7 +2042,7 @@ cmd_user() {
             ;;
         *)
             echo "Unknown user action: $action" >&2
-            echo "Usage: vpn user [add|list|show|tg|suspend|enable|kick|delete|device]" >&2
+            echo "Usage: vpn user [add|list|show|nodes|tg|suspend|enable|kick|delete|device]" >&2
             return 1
             ;;
     esac
