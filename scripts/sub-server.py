@@ -384,6 +384,13 @@ proxy-groups:
 
 rules:
   - GEOIP,private,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,google.com,PROXY
+  - DOMAIN-SUFFIX,googleapis.com,PROXY
+  - DOMAIN-SUFFIX,gstatic.com,PROXY
+  - DOMAIN-SUFFIX,googleusercontent.com,PROXY
+  - DOMAIN-SUFFIX,gvt1.com,PROXY
+  - DOMAIN-SUFFIX,googletagmanager.com,PROXY
+  - DOMAIN-SUFFIX,antigravity.google,PROXY
   - GEOSITE,ru,DIRECT
   - GEOIP,ru,DIRECT
   - MATCH,PROXY
@@ -613,6 +620,18 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             ],
             "rules": [
                 {
+                    "domain_suffix": [
+                        "google.com",
+                        "googleapis.com",
+                        "gstatic.com",
+                        "googleusercontent.com",
+                        "gvt1.com",
+                        "googletagmanager.com",
+                        "antigravity.google"
+                    ],
+                    "server": "dns-remote"
+                },
+                {
                     "rule_set": "geosite-ru",
                     "server": "dns-direct"
                 }
@@ -673,6 +692,18 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
                 {
                     "port": 53,
                     "action": "hijack-dns"
+                },
+                {
+                    "domain_suffix": [
+                        "google.com",
+                        "googleapis.com",
+                        "gstatic.com",
+                        "googleusercontent.com",
+                        "gvt1.com",
+                        "googletagmanager.com",
+                        "antigravity.google"
+                    ],
+                    "outbound": final_proxy
                 },
                 {
                     "ip_is_private": True,
@@ -1148,6 +1179,13 @@ DST-PORT,22,DIRECT
 DST-PORT,465,DIRECT
 DST-PORT,587,DIRECT
 DST-PORT,25,DIRECT
+DOMAIN-SUFFIX,googletagmanager.com,PROXY
+DOMAIN-SUFFIX,google.com,PROXY
+DOMAIN-SUFFIX,googleapis.com,PROXY
+DOMAIN-SUFFIX,gstatic.com,PROXY
+DOMAIN-SUFFIX,googleusercontent.com,PROXY
+DOMAIN-SUFFIX,gvt1.com,PROXY
+DOMAIN-SUFFIX,antigravity.google,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/YOUTUBE.list,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/GOOGLE.list,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/RUSSIA.list,DIRECT
@@ -1966,7 +2004,15 @@ def build_happ_routing_json():
             "geoip:ru",
             "geoip:private"
         ],
-        "ProxySites": [],
+        "ProxySites": [
+            "domain:google.com",
+            "domain:googleapis.com",
+            "domain:gstatic.com",
+            "domain:googleusercontent.com",
+            "domain:gvt1.com",
+            "domain:googletagmanager.com",
+            "domain:antigravity.google"
+        ],
         "ProxyIp": [],
         "BlockSites": [],
         "BlockIp": [],
