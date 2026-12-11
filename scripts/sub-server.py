@@ -2480,6 +2480,113 @@ def _parse_inbox_post_form(content_type_hdr: str, raw_bytes: bytes) -> dict:
     return parse_qs(raw_bytes.decode("utf-8", errors="replace"), keep_blank_values=True)
 
 
+_FORMAT_ALIASES = {
+    "mobileconfig": "mobileconfig",
+    "dns.mobileconfig": "mobileconfig",
+    "shadowrocket": "shadowrocket",
+    "conf": "shadowrocket",
+    "sr": "shadowrocket",
+    "tg": "tg",
+    "telegram": "tg",
+    "mtproto": "tg",
+    "clash": "clash",
+    "mihomo": "clash",
+    "meta": "clash",
+    "yaml": "clash",
+    "karing": "clash",
+    "stash": "clash",
+    "singbox": "singbox",
+    "sing-box": "singbox",
+    "json": "singbox",
+    "awg-zip": "awg-zip",
+    "zip": "awg-zip",
+    "awg": "awg",
+    "amneziawg": "awg",
+    "amnezia": "amnezia",
+    "vpn": "amnezia",
+    "amnezia-uri": "amnezia-uri",
+    "amnezia-url": "amnezia-uri",
+    "base64": "base64",
+    "b64": "base64",
+    "uri": "base64",
+    "uris": "base64",
+    "txt": "base64",
+    "html": "html",
+    "web": "html",
+    "dashboard": "html",
+}
+
+
+def resolve_client_profile(user_agent: str, accept: str, query: dict, path_flags: dict) -> dict:
+    """Resolve subscription response format, sing-box profile, and Happ flag from request metadata."""
+    ua_lower = (user_agent or "").lower()
+    accept_lower = (accept or "").lower()
+    query = query or {}
+    path_flags = path_flags or {}
+
+    fmt = query.get("format", [None])[0]
+    fmt_lower = fmt.lower() if isinstance(fmt, str) else ""
+    is_happ = "happ" in ua_lower or query.get("happ", [None])[0] == "1"
+
+    selected_format = "base64"
+    singbox_profile = "default"
+
+    if fmt_lower in ("tg_data", "tg-data", "data"):
+        selected_format = "tg_data"
+    elif path_flags.get("mobileconfig"):
+        selected_format = "mobileconfig"
+    elif path_flags.get("tg"):
+        selected_format = "tg"
+    elif path_flags.get("shadowrocket"):
+        selected_format = "shadowrocket"
+    elif fmt_lower:
+        if fmt_lower in ("sfi", "singbox-ios", "sing-box-ios"):
+            selected_format = "singbox"
+            singbox_profile = "ios"
+        elif fmt_lower in ("sfm", "singbox-mac", "sing-box-mac", "singbox-macos"):
+            selected_format = "singbox"
+            singbox_profile = "macos"
+        elif fmt_lower in _FORMAT_ALIASES:
+            selected_format = _FORMAT_ALIASES[fmt_lower]
+    else:
+        if "sfi/" in ua_lower:
+            selected_format = "singbox"
+            singbox_profile = "ios"
+        elif "sfm/" in ua_lower:
+            selected_format = "singbox"
+            singbox_profile = "macos"
+        elif any(t in ua_lower for t in ("sing-box", "singbox", "sfa/", "sft/")):
+            selected_format = "singbox"
+        elif any(t in ua_lower for t in ("clash", "mihomo", "karing", "stash", "flclash")):
+            selected_format = "clash"
+        elif any(
+            t in ua_lower
+            for t in (
+                "happ",
+                "streisand",
+                "v2box",
+                "v2raytun",
+                "foxray",
+                "v2ray",
+                "shadowrocket",
+                "nekobox",
+                "curl",
+                "wget",
+            )
+        ):
+            selected_format = "base64"
+        elif "text/html" in accept_lower:
+            selected_format = "html"
+        else:
+            selected_format = "base64"
+
+    return {
+        "selected_format": selected_format,
+        "singbox_profile": singbox_profile,
+        "is_happ": is_happ,
+    }
+
+
 class SubscriptionHandler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
@@ -2616,54 +2723,21 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         elif query.get("nodes", [None])[0]:
             target_user["allowed_nodes"] = [x.strip() for x in query["nodes"][0].split(",") if x.strip()]
 
-        fmt = query.get("format", [None])[0]
         user_agent = self.headers.get("User-Agent", "")
         accept = self.headers.get("Accept", "")
-
-        selected_format = "base64"
-        if fmt and fmt.lower() in ("tg_data", "tg-data", "data"):
-            selected_format = "tg_data"
-        elif path_format_mobileconfig:
-            selected_format = "mobileconfig"
-        elif path_format_tg:
-            selected_format = "tg"
-        elif path_format_shadowrocket:
-            selected_format = "shadowrocket"
-        elif fmt:
-            fmt_lower = fmt.lower()
-            if fmt_lower in ("mobileconfig", "dns.mobileconfig"):
-                selected_format = "mobileconfig"
-            elif fmt_lower in ("shadowrocket", "conf", "sr"):
-                selected_format = "shadowrocket"
-            elif fmt_lower in ("tg", "telegram", "mtproto"):
-                selected_format = "tg"
-            elif fmt_lower in ("clash", "mihomo", "meta", "yaml"):
-                selected_format = "clash"
-            elif fmt_lower in ("singbox", "sing-box", "json"):
-                selected_format = "singbox"
-            elif fmt_lower in ("awg-zip", "zip"):
-                selected_format = "awg-zip"
-            elif fmt_lower in ("awg", "amneziawg", "conf"):
-                selected_format = "awg"
-            elif fmt_lower in ("amnezia", "vpn"):
-                selected_format = "amnezia"
-            elif fmt_lower in ("amnezia-uri", "amnezia-url"):
-                selected_format = "amnezia-uri"
-            elif fmt_lower in ("base64", "b64", "uri", "uris", "txt"):
-                selected_format = "base64"
-            elif fmt_lower in ("html", "web", "dashboard"):
-                selected_format = "html"
-        else:
-            ua_lower = user_agent.lower()
-            is_client = any(app in ua_lower for app in ("clash", "mihomo", "sing-box", "singbox", "shadowrocket", "v2ray", "streisand", "nekobox", "happ", "curl", "wget"))
-            if not is_client and "text/html" in accept:
-                selected_format = "html"
-            elif "clash" in ua_lower or "mihomo" in ua_lower:
-                selected_format = "clash"
-            elif "sing-box" in ua_lower or "singbox" in ua_lower:
-                selected_format = "singbox"
-            else:
-                selected_format = "base64"
+        resolved = resolve_client_profile(
+            user_agent,
+            accept,
+            query,
+            {
+                "mobileconfig": path_format_mobileconfig,
+                "tg": path_format_tg,
+                "shadowrocket": path_format_shadowrocket,
+            },
+        )
+        selected_format = resolved["selected_format"]
+        singbox_profile = resolved["singbox_profile"]  # reserved for Task 2 profile customization
+        is_happ = resolved["is_happ"]
 
         # Host / Base URL for self-referencing links
         host_hdr = self.headers.get("Host") or manifest_data.get("server", {}).get("domain") or manifest_data.get("server", {}).get("ipv4") or "127.0.0.1"
@@ -2749,7 +2823,6 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             content_type = "text/plain; charset=utf-8"
             filename = "amnezia.uri"
         else:
-            is_happ = "happ" in user_agent.lower() or query.get("happ", [None])[0] == "1"
             payload = build_base64_uris(manifest_data, target_user, vpn_dir, is_happ=is_happ).encode("utf-8")
             content_type = "text/plain; charset=utf-8"
             filename = "subscription.txt"
@@ -2798,6 +2871,9 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Content-Disposition", f'{disposition}; filename="{filename}"')
+        username = target_user.get("name") or "user"
+        profile_title_b64 = base64.b64encode(f"VPN - {username}".encode("utf-8")).decode("ascii")
+        self.send_header("Profile-Title", f"base64:{profile_title_b64}")
         self.send_header("Profile-Update-Interval", "24")
         self.send_header("Subscription-Userinfo", "upload=0; download=0; total=1073741824000; expire=0")
         self.send_header("Routing", get_happ_routing_link())

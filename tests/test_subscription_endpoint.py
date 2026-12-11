@@ -255,6 +255,10 @@ class TestSubscriptionEndpoint:
             for clash_ua in ["Clash.Meta/v1.18.0", "clash-verge/1.3.8", "ClashX/1.9.0"]:
                 status, headers, body = fetch(f"/sub/{active_token}", ua=clash_ua)
                 assert status == 200, f"Expected 200 for UA '{clash_ua}', got {status}"
+                expected_title = "base64:" + base64.b64encode(b"VPN - alice").decode("ascii")
+                assert headers.get("Profile-Title") == expected_title, (
+                    f"Expected Profile-Title '{expected_title}', got '{headers.get('Profile-Title')}'"
+                )
                 assert "proxies:" in body, f"YAML missing 'proxies:' for {clash_ua}"
                 assert "proxy-groups:" in body, f"YAML missing 'proxy-groups:' for {clash_ua}"
                 assert "url-test" in body, f"YAML missing 'url-test' for {clash_ua}"
@@ -787,6 +791,56 @@ class TestSubscriptionEndpoint:
         assert 'name: "🇳🇱 Асгард — Сумрак"' in clash_yaml
         assert 'name: "🇫🇷 Готэм — Реальность"' in clash_yaml
         assert 'name: "🇫🇷 Готэм — Твикс"' in clash_yaml
+
+    def test_resolve_client_profile_apple_user_agents_and_formats(self):
+        """Test resolve_client_profile maps Apple UAs and ?format= overrides accurately."""
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        # Apple sing-box native clients
+        res_sfi = sub_server.resolve_client_profile("SFI/1.11.0 (iPhone; iOS 18.2)", "", {}, {})
+        assert res_sfi == {"selected_format": "singbox", "singbox_profile": "ios", "is_happ": False}
+
+        res_sfm = sub_server.resolve_client_profile("SFM/1.11.0 (macOS 15.2)", "", {}, {})
+        assert res_sfm == {"selected_format": "singbox", "singbox_profile": "macos", "is_happ": False}
+
+        res_sb = sub_server.resolve_client_profile("sing-box/1.11.4", "", {}, {})
+        assert res_sb == {"selected_format": "singbox", "singbox_profile": "default", "is_happ": False}
+
+        # Karing, Stash, Clash Mi -> clash YAML
+        for ua in ["Karing/1.0.35", "Stash/2.6.3", "ClashMi/1.0.5", "FlClash/0.8.0"]:
+            res = sub_server.resolve_client_profile(ua, "", {}, {})
+            assert res == {"selected_format": "clash", "singbox_profile": "default", "is_happ": False}, f"Failed for {ua}"
+
+        # Happ -> base64 with is_happ=True
+        res_happ = sub_server.resolve_client_profile("Happ/2.3.1/ios", "", {}, {})
+        assert res_happ == {"selected_format": "base64", "singbox_profile": "default", "is_happ": True}
+
+        # Streisand, V2Box, v2RayTun, FoXray -> base64
+        for ua in ["Streisand/1.2", "V2Box/2.9", "v2RayTun/3.10", "FoXray/1.0"]:
+            res = sub_server.resolve_client_profile(ua, "", {}, {})
+            assert res == {"selected_format": "base64", "singbox_profile": "default", "is_happ": False}, f"Failed for {ua}"
+
+        # Explicit format overrides
+        assert sub_server.resolve_client_profile("curl/8.0", "", {"format": ["sfi"]}, {}) == {
+            "selected_format": "singbox", "singbox_profile": "ios", "is_happ": False
+        }
+        assert sub_server.resolve_client_profile("curl/8.0", "", {"format": ["sfm"]}, {}) == {
+            "selected_format": "singbox", "singbox_profile": "macos", "is_happ": False
+        }
+        assert sub_server.resolve_client_profile("curl/8.0", "", {"format": ["karing"]}, {}) == {
+            "selected_format": "clash", "singbox_profile": "default", "is_happ": False
+        }
+
+        # Browser without client UA -> html
+        assert sub_server.resolve_client_profile("Mozilla/5.0", "text/html,application/xhtml+xml", {}, {}) == {
+            "selected_format": "html", "singbox_profile": "default", "is_happ": False
+        }
 
 
 
