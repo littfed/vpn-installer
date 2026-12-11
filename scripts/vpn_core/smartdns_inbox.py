@@ -1,15 +1,24 @@
 """SmartDNS Inbox: text/HTML candidate parser, SSRF-safe crawler, and lifecycle state machine."""
 
 import copy
+import hashlib
 import hmac
 import html as html_lib
+import ipaddress
 import re
 import secrets
+import socket
+import ssl
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from vpn_core.smartdns_store import (
+    build_default_providers_config,
     is_valid_public_ipv4,
     load_json_safe,
     save_json_atomic,
@@ -41,6 +50,10 @@ DEFAULT_CANDIDATES_STATE: Dict[str, Any] = {
 _URL_RE = re.compile(r"(?i)\b(?:https?|tls|udp)://[^\s<>\"'\[\]{}|\\^`]+")
 _DOT_HOSTPORT_RE = re.compile(r"(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]{2,})+):853\b")
 _IPV4_PORT_RE = re.compile(r"\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?\b")
+_SKIP_STATIC_EXTS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg",
+    ".css", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".zip", ".exe",
+)
 
 
 def candidate_key(ptype: str, endpoint: str) -> str:
@@ -129,7 +142,7 @@ def parse_candidates_from_text(
             if "/dns-query" in path_lower or path_lower.endswith("/resolve") or "/resolve?" in raw.lower():
                 if scheme == "https":
                     _add_cand("doh", raw)
-            else:
+            elif not path_lower.endswith(_SKIP_STATIC_EXTS):
                 if raw not in seen_urls:
                     seen_urls.add(raw)
                     crawl_urls.append(raw)
@@ -204,3 +217,681 @@ def load_candidates_state(vpn_dir: Union[str, Path]) -> Dict[str, Any]:
 
 def save_candidates_state(vpn_dir: Union[str, Path], state: Dict[str, Any]) -> None:
     save_json_atomic(Path(vpn_dir) / "smartdns-candidates.json", state, mode=0o644)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _inbox_provider_id(ptype: str, endpoint: str) -> str:
+    digest = hashlib.sha1(f"{ptype}:{endpoint}".encode("utf-8")).hexdigest()[:8]
+    return f"inbox-{ptype}-{digest}"
+
+
+# ==============================================================================
+# SSRF-Safe Crawler & Unparsed URLs Queue
+# ==============================================================================
+
+
+def is_public_crawl_host(
+    hostname: str,
+    resolver: Callable[..., Any] = socket.getaddrinfo,
+) -> bool:
+    """Return True only if hostname resolves exclusively to public, non-reserved IP addresses."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return (
+            ip.is_global
+            and not ip.is_multicast
+            and not ip.is_loopback
+            and not ip.is_private
+            and not ip.is_link_local
+            and not ip.is_reserved
+        )
+    except ValueError:
+        pass
+
+    try:
+        infos = resolver(host, None, proto=socket.IPPROTO_TCP)
+    except Exception:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        raw_ip = sockaddr[0].split("%")[0]
+        try:
+            addr = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            return False
+        if (
+            not addr.is_global
+            or addr.is_multicast
+            or addr.is_loopback
+            or addr.is_private
+            or addr.is_link_local
+            or addr.is_reserved
+        ):
+            return False
+    return True
+
+
+def record_unparsed_url(
+    state: Dict[str, Any],
+    url: str,
+    reason: str,
+    detail: str = "",
+    http_status: Optional[int] = None,
+) -> None:
+    """Add or update an entry in state['unparsed_urls'] for manual operator review."""
+    now = _now_iso()
+    unparsed = state.setdefault("unparsed_urls", [])
+    for item in unparsed:
+        if item.get("url") == url:
+            item["reason"] = reason
+            item["detail"] = detail
+            item["http_status"] = http_status
+            item["last_seen_at"] = now
+            item["attempts"] = int(item.get("attempts", 0)) + 1
+            return
+    unparsed.append(
+        {
+            "url": url,
+            "reason": reason,
+            "detail": detail,
+            "http_status": http_status,
+            "first_seen_at": now,
+            "last_seen_at": now,
+            "attempts": 1,
+        }
+    )
+
+
+def dismiss_unparsed_url(state: Dict[str, Any], url: str) -> bool:
+    """Remove url from state['unparsed_urls']. Return True if removed."""
+    unparsed = state.get("unparsed_urls") or []
+    filtered = [item for item in unparsed if item.get("url") != url]
+    removed = len(filtered) != len(unparsed)
+    state["unparsed_urls"] = filtered
+    return removed
+
+
+class _SSRFRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, host_validator: Callable[[str], bool], max_redirects: int = 3):
+        self._host_validator = host_validator
+        self._max_redirects = max_redirects
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._hops += 1
+        if self._hops > self._max_redirects:
+            raise ValueError("too_many_redirects")
+        parsed = urllib.parse.urlsplit(newurl)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        if scheme not in ("http", "https") or not host or not self._host_validator(host):
+            raise ValueError(f"ssrf_blocked:{host}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _has_antibot_challenge(status: int, headers: Any, body_snippet: str = "") -> bool:
+    cf_mitigated = ""
+    if headers is not None:
+        cf_mitigated = str(headers.get("Cf-Mitigated", "") or headers.get("cf-mitigated", "")).lower()
+    if "challenge" in cf_mitigated:
+        return True
+    if status in (403, 429, 503):
+        return True
+    low = body_snippet.lower()
+    return any(
+        marker in low
+        for marker in ("cf-browser-verification", "challenges.cloudflare.com", "turnstile", "g-recaptcha")
+    )
+
+
+def crawl_open_url(
+    url: str,
+    timeout: float = 8.0,
+    max_bytes: int = 524288,
+    excluded_ips: Optional[Set[str]] = None,
+    excluded_hosts: Optional[Set[str]] = None,
+    host_validator: Optional[Callable[[str], bool]] = None,
+    opener: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Fetch an open URL (depth 1, SSRF-guarded, zero challenge bypass) and extract candidates."""
+    parsed = urllib.parse.urlsplit((url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    validator = host_validator or is_public_crawl_host
+
+    if scheme not in ("http", "https") or not host:
+        return {"status": "unparsed", "reason": "ssrf_blocked", "http_status": None, "detail": "Invalid scheme/host", "candidates": []}
+    if not validator(host):
+        return {"status": "unparsed", "reason": "ssrf_blocked", "http_status": None, "detail": f"Blocked host {host}", "candidates": []}
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; VPNInstallerSmartDNS/1.0)",
+            "Accept": "text/html,text/plain,application/json,*/*;q=0.8",
+            "Accept-Language": "ru,en;q=0.8",
+        },
+        method="GET",
+    )
+    http_opener = opener or urllib.request.build_opener(_SSRFRedirectHandler(validator))
+
+    try:
+        with http_opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            hdrs = getattr(resp, "headers", {})
+            ctype = str(hdrs.get("Content-Type", "") or "").lower()
+            allowed_ct = (
+                not ctype
+                or ctype.startswith("text/")
+                or "application/json" in ctype
+                or "application/xml" in ctype
+                or "application/xhtml" in ctype
+                or "application/javascript" in ctype
+            )
+            if not allowed_ct:
+                return {
+                    "status": "unparsed",
+                    "reason": "non_text_content",
+                    "http_status": status,
+                    "detail": f"Content-Type: {ctype}",
+                    "candidates": [],
+                }
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                return {
+                    "status": "unparsed",
+                    "reason": "too_large",
+                    "http_status": status,
+                    "detail": f"Response exceeded {max_bytes} bytes",
+                    "candidates": [],
+                }
+            encoding = "windows-1251" if "1251" in ctype else "utf-8"
+            body = raw.decode(encoding, errors="replace")
+            if _has_antibot_challenge(status, hdrs, body[:4096]):
+                return {
+                    "status": "unparsed",
+                    "reason": "challenge_skipped",
+                    "http_status": status,
+                    "detail": f"Anti-bot challenge detected (HTTP {status})",
+                    "candidates": [],
+                }
+            plain_text = re.sub(r"<[^>]+>", " ", body)
+            parsed_links = parse_candidates_from_text(
+                f"{body}\n{plain_text}",
+                excluded_ips=excluded_ips,
+                excluded_hosts=excluded_hosts,
+            )
+            cands = parsed_links["candidates"]
+            if not cands:
+                return {
+                    "status": "unparsed",
+                    "reason": "no_candidates_found",
+                    "http_status": status,
+                    "detail": "Page fetched OK but 0 DNS/DoH/DoT candidates recognized",
+                    "candidates": [],
+                }
+            return {
+                "status": "ok",
+                "reason": None,
+                "http_status": status,
+                "detail": f"Extracted {len(cands)} candidate(s)",
+                "candidates": cands,
+            }
+    except urllib.error.HTTPError as err:
+        reason = "challenge_skipped" if _has_antibot_challenge(err.code, err.headers) else f"http_{err.code}"
+        return {
+            "status": "unparsed",
+            "reason": reason,
+            "http_status": err.code,
+            "detail": f"HTTP {err.code}",
+            "candidates": [],
+        }
+    except ValueError as exc:
+        msg = str(exc)
+        reason = "ssrf_blocked" if msg.startswith("ssrf_blocked") else "redirect_error"
+        return {
+            "status": "unparsed",
+            "reason": reason,
+            "http_status": None,
+            "detail": msg,
+            "candidates": [],
+        }
+    except ssl.SSLError as exc:
+        return {"status": "unparsed", "reason": "tls_error", "http_status": None, "detail": str(exc), "candidates": []}
+    except (TimeoutError, socket.timeout) as exc:
+        return {"status": "unparsed", "reason": "timeout", "http_status": None, "detail": str(exc), "candidates": []}
+    except Exception as exc:
+        low = str(exc).lower()
+        reason = "timeout" if "timed out" in low else "fetch_error"
+        return {"status": "unparsed", "reason": reason, "http_status": None, "detail": str(exc), "candidates": []}
+
+
+# ==============================================================================
+# Anti-Poisoning Qualification & Candidate Lifecycle
+# ==============================================================================
+
+
+def qualify_candidate(
+    candidate: Dict[str, Any],
+    query_fn: Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]],
+    probe_fn: Callable[[str, str, str], Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Qualify a DNS candidate against control domain anti-hijack and live AI SNI probes."""
+    ptype = candidate["type"]
+    endpoint = candidate["endpoint"]
+    temp_prov = {
+        "id": _inbox_provider_id(ptype, endpoint),
+        "type": ptype,
+        "endpoint": endpoint,
+    }
+
+    gem_ips, gem_err, gem_lat = query_fn(temp_prov, "gemini.google.com")
+    ag_ips, ag_err, ag_lat = query_fn(temp_prov, "daily-cloudcode-pa.googleapis.com")
+    ai_ips = list(dict.fromkeys(gem_ips + ag_ips))
+
+    if not ai_ips:
+        return {
+            "stage": "quarantine",
+            "categories_ok": [],
+            "detected_country": None,
+            "latency_ms": gem_lat or ag_lat or None,
+            "last_error": gem_err or ag_err or "no_public_ipv4",
+        }
+
+    # Control check: ensure resolver doesn't wildcard-hijack unrelated public domains
+    ex_ips, ex_err, _ = query_fn(temp_prov, "example.com")
+    if not ex_ips or bool(set(ex_ips) & set(ai_ips)):
+        return {
+            "stage": "rejected",
+            "categories_ok": [],
+            "detected_country": None,
+            "latency_ms": gem_lat or ag_lat or None,
+            "last_error": "wildcard_hijack" if set(ex_ips) & set(ai_ips) else (ex_err or "wildcard_hijack"),
+        }
+
+    categories_ok: List[str] = []
+    detected_country: Optional[str] = None
+    best_latency: Optional[float] = None
+    probe_errors: List[str] = []
+
+    for ip in gem_ips:
+        res = probe_fn("gemini", ip, "gemini.google.com")
+        if res.get("ok"):
+            if "gemini" not in categories_ok:
+                categories_ok.append("gemini")
+            cc = (res.get("country") or "").upper()
+            if cc and not detected_country:
+                detected_country = cc
+            lat = res.get("latency_ms")
+            if isinstance(lat, (int, float)) and (best_latency is None or lat < best_latency):
+                best_latency = float(lat)
+        elif res.get("error"):
+            probe_errors.append(str(res["error"]))
+
+    for ip in ag_ips:
+        res = probe_fn("antigravity", ip, "daily-cloudcode-pa.googleapis.com")
+        if res.get("ok"):
+            if "antigravity" not in categories_ok:
+                categories_ok.append("antigravity")
+            lat = res.get("latency_ms")
+            if isinstance(lat, (int, float)) and (best_latency is None or lat < best_latency):
+                best_latency = float(lat)
+        elif res.get("error"):
+            probe_errors.append(str(res["error"]))
+
+    if categories_ok:
+        return {
+            "stage": "promoted",
+            "categories_ok": categories_ok,
+            "detected_country": detected_country,
+            "latency_ms": best_latency,
+            "last_error": None,
+        }
+
+    if any(err.startswith("blocked_country:") for err in probe_errors):
+        return {
+            "stage": "rejected",
+            "categories_ok": [],
+            "detected_country": None,
+            "latency_ms": None,
+            "last_error": probe_errors[0],
+        }
+
+    return {
+        "stage": "quarantine",
+        "categories_ok": [],
+        "detected_country": None,
+        "latency_ms": None,
+        "last_error": probe_errors[0] if probe_errors else "probe_failed",
+    }
+
+
+def sync_promoted_to_providers(
+    providers_cfg: Dict[str, Any],
+    candidates_state: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Synchronize promoted/quarantined inbox candidates into smartdns-providers.json without touching manual entries."""
+    updated = copy.deepcopy(providers_cfg)
+    manual_providers = [
+        p for p in (updated.get("providers") or []) if isinstance(p, dict) and p.get("source") != "inbox"
+    ]
+    existing_keys = {(p.get("type"), p.get("endpoint")) for p in manual_providers}
+
+    inbox_entries: List[Dict[str, Any]] = []
+    for cand in (candidates_state.get("candidates") or {}).values():
+        if not isinstance(cand, dict):
+            continue
+        stage = cand.get("stage")
+        ptype = cand.get("type")
+        endpoint = cand.get("endpoint")
+        if not ptype or not endpoint or (ptype, endpoint) in existing_keys:
+            continue
+        if stage == "promoted":
+            enabled = True
+        elif stage == "quarantine" and int(cand.get("success_count", 0)) > 0:
+            enabled = False
+        else:
+            continue
+        inbox_entries.append(
+            {
+                "id": _inbox_provider_id(ptype, endpoint),
+                "name": f"Inbox ({ptype.upper()}: {endpoint})",
+                "type": ptype,
+                "endpoint": endpoint,
+                "priority": 50,
+                "enabled": enabled,
+                "source": "inbox",
+            }
+        )
+
+    updated["providers"] = manual_providers + inbox_entries
+    return updated
+
+
+def _upsert_qualified_candidate(
+    state: Dict[str, Any],
+    cand: Dict[str, str],
+    qual: Dict[str, Any],
+    source_origin: str,
+) -> str:
+    """Insert or update candidate record in candidates_state and return resulting stage."""
+    key = candidate_key(cand["type"], cand["endpoint"])
+    cands_map = state.setdefault("candidates", {})
+    prev = cands_map.get(key) or {}
+    now = _now_iso()
+    stage = qual["stage"]
+
+    if stage == "promoted":
+        fail_streak = 0
+        success_count = int(prev.get("success_count", 0)) + 1
+    else:
+        fail_streak = int(prev.get("fail_streak", 0)) + 1
+        success_count = int(prev.get("success_count", 0))
+        if stage == "quarantine" and fail_streak >= 12:
+            stage = "pruned"
+
+    cands_map[key] = {
+        "key": key,
+        "provider_id": _inbox_provider_id(cand["type"], cand["endpoint"]),
+        "type": cand["type"],
+        "endpoint": cand["endpoint"],
+        "source_origin": prev.get("source_origin") or source_origin,
+        "stage": stage,
+        "fail_streak": fail_streak,
+        "success_count": success_count,
+        "detected_country": qual.get("detected_country") or prev.get("detected_country"),
+        "categories_ok": qual.get("categories_ok") or [],
+        "latency_ms": qual.get("latency_ms"),
+        "last_error": qual.get("last_error"),
+        "first_seen_at": prev.get("first_seen_at") or now,
+        "last_checked": now,
+    }
+    return stage
+
+
+def import_inbox_text(
+    vpn_dir: Union[str, Path],
+    raw_text: str = "",
+    urls: Optional[Sequence[str]] = None,
+    watch: bool = False,
+    crawl: bool = True,
+    max_urls: int = 5,
+    source_origin: str = "manual",
+    query_fn: Optional[Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]]] = None,
+    probe_fn: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
+    crawler_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Parse pasted text/URLs, safely crawl open links, qualify candidates, and sync providers."""
+    if query_fn is None or probe_fn is None:
+        raise ValueError("query_fn and probe_fn are required")
+
+    vpn_path = Path(vpn_dir)
+    excl_ips, excl_hosts = collect_excluded_hosts(vpn_path)
+    state = load_candidates_state(vpn_path)
+
+    combined_input = raw_text or ""
+    if urls:
+        combined_input = combined_input + "\n" + "\n".join(u for u in urls if u)
+
+    parsed = parse_candidates_from_text(
+        combined_input, excluded_ips=excl_ips, excluded_hosts=excl_hosts
+    )
+    discovered: Dict[Tuple[str, str], Dict[str, str]] = {}
+    for c in parsed["candidates"]:
+        discovered[(c["type"], c["endpoint"])] = {"candidate": c, "origin": source_origin}
+
+    crawl_runner = crawler_fn or (
+        lambda u: crawl_open_url(u, excluded_ips=excl_ips, excluded_hosts=excl_hosts)
+    )
+
+    urls_to_crawl = parsed["crawl_urls"][: max(0, int(max_urls))]
+    crawled_ok: List[str] = []
+    if crawl:
+        for u in urls_to_crawl:
+            res = crawl_runner(u)
+            if res.get("status") == "ok" and res.get("candidates"):
+                crawled_ok.append(u)
+                dismiss_unparsed_url(state, u)
+                for c in res["candidates"]:
+                    discovered.setdefault((c["type"], c["endpoint"]), {"candidate": c, "origin": u})
+                if watch:
+                    _upsert_watch_url(state, u, now_ts=time.time())
+            else:
+                record_unparsed_url(
+                    state,
+                    u,
+                    reason=str(res.get("reason") or "fetch_error"),
+                    detail=str(res.get("detail") or ""),
+                    http_status=res.get("http_status"),
+                )
+    else:
+        for u in urls_to_crawl:
+            record_unparsed_url(
+                state,
+                u,
+                reason="crawl_skipped",
+                detail="Crawling disabled (--no-crawl); check manually",
+            )
+
+    counts = {"promoted": 0, "quarantine": 0, "rejected": 0, "pruned": 0}
+    processed: List[Dict[str, Any]] = []
+    for entry in discovered.values():
+        cand = entry["candidate"]
+        qual = qualify_candidate(cand, query_fn, probe_fn)
+        final_stage = _upsert_qualified_candidate(state, cand, qual, entry["origin"])
+        counts[final_stage] = counts.get(final_stage, 0) + 1
+        processed.append(
+            {
+                "type": cand["type"],
+                "endpoint": cand["endpoint"],
+                "stage": final_stage,
+                "country": qual.get("detected_country"),
+                "categories_ok": qual.get("categories_ok") or [],
+                "error": qual.get("last_error"),
+            }
+        )
+
+    state["updated_at"] = _now_iso()
+    save_candidates_state(vpn_path, state)
+
+    providers_path = vpn_path / "smartdns-providers.json"
+    providers_cfg = load_json_safe(providers_path, default=build_default_providers_config())
+    updated_cfg = sync_promoted_to_providers(providers_cfg, state)
+    save_json_atomic(providers_path, updated_cfg, mode=0o644)
+
+    return {
+        "discovered_count": len(discovered),
+        "promoted_count": counts["promoted"],
+        "quarantine_count": counts["quarantine"],
+        "rejected_count": counts["rejected"],
+        "pruned_count": counts["pruned"],
+        "crawled_ok": crawled_ok,
+        "unparsed_urls": list(state.get("unparsed_urls") or []),
+        "processed": processed,
+    }
+
+
+def _upsert_watch_url(state: Dict[str, Any], url: str, now_ts: float) -> None:
+    watches = state.setdefault("watch_urls", [])
+    for w in watches:
+        if w.get("url") == url:
+            w["last_crawled_at"] = now_ts
+            w["fail_streak"] = 0
+            return
+    if len(watches) >= 20:
+        return
+    watches.append({"url": url, "last_crawled_at": now_ts, "fail_streak": 0})
+
+
+def update_inbox_lifecycle_from_health(
+    vpn_dir: Union[str, Path],
+    provider_health: Dict[str, Any],
+    providers_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Update fail_streak/stage for inbox providers based on periodic --check health."""
+    vpn_path = Path(vpn_dir)
+    state = load_candidates_state(vpn_path)
+    cands_map = state.get("candidates") or {}
+    now = _now_iso()
+    changed = False
+
+    for key, cand in cands_map.items():
+        if not isinstance(cand, dict):
+            continue
+        pid = cand.get("provider_id")
+        if not pid or pid not in provider_health:
+            continue
+        health = provider_health[pid] or {}
+        if health.get("healthy"):
+            cand["fail_streak"] = 0
+            cand["success_count"] = int(cand.get("success_count", 0)) + 1
+            cand["stage"] = "promoted"
+            cand["last_error"] = None
+        else:
+            streak = int(cand.get("fail_streak", 0)) + 1
+            cand["fail_streak"] = streak
+            cand["last_error"] = health.get("last_error") or "probe_failed"
+            if streak >= 12:
+                cand["stage"] = "pruned"
+            elif streak >= 3:
+                cand["stage"] = "quarantine"
+        cand["last_checked"] = now
+        changed = True
+
+    if changed:
+        state["updated_at"] = now
+        save_candidates_state(vpn_path, state)
+        providers_path = vpn_path / "smartdns-providers.json"
+        cfg = providers_cfg if providers_cfg is not None else load_json_safe(
+            providers_path, default=build_default_providers_config()
+        )
+        updated_cfg = sync_promoted_to_providers(cfg, state)
+        save_json_atomic(providers_path, updated_cfg, mode=0o644)
+
+    return state
+
+
+def refresh_watch_urls(
+    vpn_dir: Union[str, Path],
+    now_ts: Optional[float] = None,
+    min_interval_sec: float = 3600.0,
+    query_fn: Optional[Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]]] = None,
+    probe_fn: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
+    crawler_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Re-crawl due watch_urls (>= min_interval_sec since last crawl) and demote repeated failures."""
+    if query_fn is None or probe_fn is None:
+        raise ValueError("query_fn and probe_fn are required")
+
+    vpn_path = Path(vpn_dir)
+    now_epoch = time.time() if now_ts is None else float(now_ts)
+    excl_ips, excl_hosts = collect_excluded_hosts(vpn_path)
+    state = load_candidates_state(vpn_path)
+    watches = state.get("watch_urls") or []
+    if not watches:
+        return {"refreshed": 0}
+
+    crawl_runner = crawler_fn or (
+        lambda u: crawl_open_url(u, excluded_ips=excl_ips, excluded_hosts=excl_hosts)
+    )
+    remaining_watches: List[Dict[str, Any]] = []
+    refreshed = 0
+    changed = False
+
+    for w in watches:
+        url = w.get("url")
+        if not url:
+            continue
+        last_ts = float(w.get("last_crawled_at", 0.0))
+        if now_epoch - last_ts < min_interval_sec:
+            remaining_watches.append(w)
+            continue
+
+        refreshed += 1
+        changed = True
+        res = crawl_runner(url)
+        if res.get("status") == "ok" and res.get("candidates"):
+            w["last_crawled_at"] = now_epoch
+            w["fail_streak"] = 0
+            dismiss_unparsed_url(state, url)
+            for cand in res["candidates"]:
+                key = candidate_key(cand["type"], cand["endpoint"])
+                existing = (state.get("candidates") or {}).get(key)
+                if existing and existing.get("stage") in ("promoted", "rejected", "pruned"):
+                    continue
+                qual = qualify_candidate(cand, query_fn, probe_fn)
+                _upsert_qualified_candidate(state, cand, qual, url)
+            remaining_watches.append(w)
+        else:
+            streak = int(w.get("fail_streak", 0)) + 1
+            w["last_crawled_at"] = now_epoch
+            w["fail_streak"] = streak
+            if streak >= 3:
+                record_unparsed_url(
+                    state,
+                    url,
+                    reason=str(res.get("reason") or "fetch_error"),
+                    detail=str(res.get("detail") or ""),
+                    http_status=res.get("http_status"),
+                )
+            else:
+                remaining_watches.append(w)
+
+    if changed:
+        state["watch_urls"] = remaining_watches
+        state["updated_at"] = _now_iso()
+        save_candidates_state(vpn_path, state)
+        providers_path = vpn_path / "smartdns-providers.json"
+        cfg = load_json_safe(providers_path, default=build_default_providers_config())
+        updated_cfg = sync_promoted_to_providers(cfg, state)
+        save_json_atomic(providers_path, updated_cfg, mode=0o644)
+
+    return {"refreshed": refreshed}

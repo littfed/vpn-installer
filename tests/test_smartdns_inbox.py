@@ -83,3 +83,229 @@ def test_inbox_auth_token_generation_mode_and_verification(tmp_path):
     assert verify_inbox_token(tmp_path, tok1) is True
     assert verify_inbox_token(tmp_path, "wrong-token") is False
     assert verify_inbox_token(tmp_path, "") is False
+
+
+def test_ssrf_guard_blocks_private_and_redirect_targets(tmp_path):
+    from vpn_core.smartdns_inbox import crawl_open_url, is_public_crawl_host
+
+    assert is_public_crawl_host("127.0.0.1") is False
+    assert is_public_crawl_host("169.254.169.254") is False
+    assert is_public_crawl_host("10.0.0.5") is False
+    assert is_public_crawl_host("internal.local", resolver=lambda h, p, **kw: [(2, 1, 6, "", ("192.168.1.10", 80))]) is False
+    assert is_public_crawl_host("public.example", resolver=lambda h, p, **kw: [(2, 1, 6, "", ("93.184.216.34", 80))]) is True
+
+    res_priv = crawl_open_url("http://127.0.0.1:8080/list")
+    assert res_priv["status"] == "unparsed"
+    assert res_priv["reason"] == "ssrf_blocked"
+
+    res_scheme = crawl_open_url("ftp://example.com/dns.txt")
+    assert res_scheme["status"] == "unparsed"
+    assert res_scheme["reason"] == "ssrf_blocked"
+
+    # Simulated HTTP redirect to private IP
+    import urllib.error
+
+    class _MockRedirectOpener:
+        def open(self, req, timeout=8.0):
+            raise ValueError("ssrf_blocked:10.0.0.1")
+
+    res_redir = crawl_open_url(
+        "https://public.example/list",
+        host_validator=lambda h: h == "public.example",
+        opener=_MockRedirectOpener(),
+    )
+    assert res_redir["status"] == "unparsed"
+    assert res_redir["reason"] == "ssrf_blocked"
+
+
+def test_crawler_tracks_challenge_empty_and_depth1_extraction(tmp_path):
+    import io
+    import urllib.error
+    from email.message import Message
+    from vpn_core.smartdns_inbox import (
+        crawl_open_url,
+        dismiss_unparsed_url,
+        import_inbox_text,
+        load_candidates_state,
+    )
+
+    # 1. Mock 403 Cloudflare challenge
+    hdrs_403 = Message()
+    hdrs_403["Cf-Mitigated"] = "challenge"
+
+    class _ChallengeOpener:
+        def open(self, req, timeout=8.0):
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", hdrs_403, io.BytesIO(b"cf challenge"))
+
+    res_cf = crawl_open_url(
+        "https://4pda.to/forum/index.php?showtopic=1117490&st=2600",
+        host_validator=lambda h: True,
+        opener=_ChallengeOpener(),
+    )
+    assert res_cf["status"] == "unparsed"
+    assert res_cf["reason"] == "challenge_skipped"
+    assert res_cf["http_status"] == 403
+
+    # 2. Mock 200 OK zero-candidate JS page
+    class _Resp:
+        def __init__(self, body: bytes, ctype: str = "text/html; charset=utf-8", status: int = 200):
+            self.status = status
+            self.headers = Message()
+            self.headers["Content-Type"] = ctype
+            self._bio = io.BytesIO(body)
+
+        def read(self, n: int = -1):
+            return self._bio.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _EmptyOpener:
+        def open(self, req, timeout=8.0):
+            return _Resp(b"<html><body>Please enable JS</body></html>")
+
+    res_empty = crawl_open_url(
+        "https://spa.example.org/dns",
+        host_validator=lambda h: True,
+        opener=_EmptyOpener(),
+    )
+    assert res_empty["status"] == "unparsed"
+    assert res_empty["reason"] == "no_candidates_found"
+
+    # 3. Mock 200 OK open list with candidate + nested link (depth 1 -> nested not crawled)
+    def fake_crawler(url: str):
+        if "4pda.to" in url:
+            return {"status": "unparsed", "reason": "challenge_skipped", "http_status": 403, "detail": "CF", "candidates": []}
+        return {
+            "status": "ok",
+            "candidates": [{"type": "doh", "endpoint": "https://good.smartdns.net/dns-query"}],
+        }
+
+    def fake_query(provider, domain):
+        if domain == "example.com":
+            return (["93.184.216.34"], None, 20.0)
+        return (["162.35.51.215"], None, 25.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 80.0, "error": None}
+
+    summary = import_inbox_text(
+        tmp_path,
+        raw_text="https://4pda.to/forum/index.php?showtopic=1117490\nhttps://openlist.example/dns.txt",
+        watch=True,
+        crawl=True,
+        query_fn=fake_query,
+        probe_fn=fake_probe,
+        crawler_fn=fake_crawler,
+    )
+    assert summary["promoted_count"] == 1
+    assert len(summary["unparsed_urls"]) == 1
+    assert summary["unparsed_urls"][0]["url"] == "https://4pda.to/forum/index.php?showtopic=1117490"
+
+    st = load_candidates_state(tmp_path)
+    assert "https://openlist.example/dns.txt" in [w["url"] for w in st["watch_urls"]]
+    assert dismiss_unparsed_url(st, "https://4pda.to/forum/index.php?showtopic=1117490") is True
+    assert st["unparsed_urls"] == []
+
+
+def test_anti_poisoning_wildcard_hijack_and_lifecycle_transitions(tmp_path):
+    from vpn_core.smartdns_inbox import (
+        import_inbox_text,
+        load_candidates_state,
+        refresh_watch_urls,
+        update_inbox_lifecycle_from_health,
+    )
+    from vpn_core.smartdns_store import build_default_providers_config, load_json_safe, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+
+    def fake_query(provider, domain):
+        ep = provider["endpoint"]
+        if "hijack" in ep:
+            return (["143.20.64.55"], None, 15.0)  # identical for example.com AND gemini!
+        if "dead" in ep:
+            return ([], "timed out", 4000.0)
+        if domain == "example.com":
+            return (["93.184.216.34"], None, 20.0)
+        return (["162.35.51.215"], None, 30.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 90.0, "error": None}
+
+    text = "\n".join(
+        [
+            "https://hijack.example/dns-query",
+            "https://dead.example/dns-query",
+            "https://winner.example/dns-query",
+        ]
+    )
+    res = import_inbox_text(
+        tmp_path,
+        raw_text=text,
+        crawl=False,
+        query_fn=fake_query,
+        probe_fn=fake_probe,
+    )
+    assert res["rejected_count"] == 1
+    assert res["quarantine_count"] == 1
+    assert res["promoted_count"] == 1
+
+    st = load_candidates_state(tmp_path)
+    assert st["candidates"]["doh:https://hijack.example/dns-query"]["stage"] == "rejected"
+    assert st["candidates"]["doh:https://hijack.example/dns-query"]["last_error"] == "wildcard_hijack"
+    assert st["candidates"]["doh:https://dead.example/dns-query"]["stage"] == "quarantine"
+    assert st["candidates"]["doh:https://winner.example/dns-query"]["stage"] == "promoted"
+
+    cfg = load_json_safe(tmp_path / "smartdns-providers.json")
+    inbox_provs = [p for p in cfg["providers"] if p.get("source") == "inbox"]
+    assert len(inbox_provs) == 1
+    winner_prov = inbox_provs[0]
+    assert winner_prov["endpoint"] == "https://winner.example/dns-query"
+    assert winner_prov["priority"] == 50
+    assert winner_prov["enabled"] is True
+    pid = winner_prov["id"]
+
+    # Simulate 3 consecutive failures -> quarantined & disabled
+    for _ in range(3):
+        update_inbox_lifecycle_from_health(
+            tmp_path, {pid: {"healthy": False, "last_error": "timed out"}}
+        )
+    st_3 = load_candidates_state(tmp_path)
+    cfg_3 = load_json_safe(tmp_path / "smartdns-providers.json")
+    assert st_3["candidates"]["doh:https://winner.example/dns-query"]["stage"] == "quarantine"
+    assert next(p for p in cfg_3["providers"] if p["id"] == pid)["enabled"] is False
+
+    # 9 more failures (total 12) -> pruned and removed from smartdns-providers.json
+    for _ in range(9):
+        update_inbox_lifecycle_from_health(
+            tmp_path, {pid: {"healthy": False, "last_error": "timed out"}}
+        )
+    st_12 = load_candidates_state(tmp_path)
+    cfg_12 = load_json_safe(tmp_path / "smartdns-providers.json")
+    assert st_12["candidates"]["doh:https://winner.example/dns-query"]["stage"] == "pruned"
+    assert not any(p["id"] == pid for p in cfg_12["providers"])
+
+    # Watch URL cooldown + repeated challenge demotion to unparsed_urls
+    st_watch = load_candidates_state(tmp_path)
+    st_watch["watch_urls"] = [
+        {"url": "https://watch-fresh.example/dns", "last_crawled_at": 1000.0, "fail_streak": 0},
+        {"url": "https://watch-blocked.example/dns", "last_crawled_at": 0.0, "fail_streak": 2},
+    ]
+    from vpn_core.smartdns_inbox import save_candidates_state
+
+    save_candidates_state(tmp_path, st_watch)
+    crawled = []
+
+    def watch_crawl(url: str):
+        crawled.append(url)
+        return {"status": "unparsed", "reason": "challenge_skipped", "http_status": 403, "detail": "CF", "candidates": []}
+
+    refresh_watch_urls(tmp_path, now_ts=4000.0, min_interval_sec=3600.0, query_fn=fake_query, probe_fn=fake_probe, crawler_fn=watch_crawl)
+    assert crawled == ["https://watch-blocked.example/dns"]
+    st_after = load_candidates_state(tmp_path)
+    assert any(u["url"] == "https://watch-blocked.example/dns" for u in st_after["unparsed_urls"])
+    assert not any(w["url"] == "https://watch-blocked.example/dns" for w in st_after["watch_urls"])
+
