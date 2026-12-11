@@ -57,6 +57,7 @@ GEMINI_DOMAINS = [
     "notebook-pa.googleapis.com", "playground.google", "lh3.google.com",
     "lh3.googleusercontent.com", "lh4.googleusercontent.com",
     "lh5.googleusercontent.com", "lh6.googleusercontent.com", "usercontent.google.com",
+    "contribution.usercontent.google.com",
 ]
 
 ANTIGRAVITY_DOMAINS = [

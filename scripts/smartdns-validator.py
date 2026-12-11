@@ -350,7 +350,15 @@ def probe_gemini(ip: str, timeout: float = 6.0) -> Dict[str, Any]:
             "error": f"http_{status}",
         }
 
-    return {"ok": True, "country": country, "arr9x": arr9x, "latency_ms": latency_ms, "error": None}
+    cdn_ok, _ = probe_tls_port(ip, "lh3.googleusercontent.com", timeout=timeout)
+    return {
+        "ok": True,
+        "country": country,
+        "arr9x": arr9x,
+        "assets_ok": cdn_ok,
+        "latency_ms": latency_ms,
+        "error": None,
+    }
 
 
 def probe_antigravity(ip: str, timeout: float = 6.0) -> Dict[str, Any]:
@@ -465,12 +473,13 @@ def select_best_candidate(
     if not eligible:
         return None
 
-    def _rank_key(cand: Dict[str, Any]) -> Tuple[int, int, float]:
+    def _rank_key(cand: Dict[str, Any]) -> Tuple[int, int, int, float]:
         country = (cand.get("country") or "").upper()
+        assets_rank = 0 if cand.get("assets_ok", True) else 1
         arr9x_rank = 0 if cand.get("arr9x") else 1
         country_rank = prefer_upper.index(country) if country in prefer_upper else len(prefer_upper)
         lat = float(cand.get("latency_ms", 999999.0))
-        return (arr9x_rank, country_rank, lat)
+        return (assets_rank, arr9x_rank, country_rank, lat)
 
     return sorted(eligible, key=_rank_key)[0]
 
@@ -606,6 +615,7 @@ def run_check(
                     "ok": bool(res.get("ok")),
                     "country": res.get("country") or "",
                     "arr9x": bool(res.get("arr9x")),
+                    "assets_ok": bool(res.get("assets_ok", True)),
                     "latency_ms": float(res.get("latency_ms", 9999.0)),
                     "error": res.get("error"),
                 }

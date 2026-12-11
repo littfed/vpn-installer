@@ -323,17 +323,33 @@ def test_run_check_writes_atomic_state_with_mocked_probes(tmp_path):
 
 def test_probe_gemini_parses_wiz_array_format_and_rejects_ru():
     wiz_nl = r'{"jA5b":"","vXmutd":"%.@.\"NL\",\"ZZ\",\"xsd/5Q\u003d\u003d\"]","ARR9x":true}'
-    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_nl, 95.0)):
+    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_nl, 95.0)), patch.object(
+        val, "probe_tls_port", return_value=(False, 160.0)
+    ):
         res_nl = val.probe_gemini("143.20.64.55")
     assert res_nl["ok"] is True
     assert res_nl["country"] == "NL"
     assert res_nl["arr9x"] is True
+    assert res_nl["assets_ok"] is False
 
     wiz_direct = '{"vXmutd":"US","ARR9x":true}'
-    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_direct, 80.0)):
+    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_direct, 80.0)), patch.object(
+        val, "probe_tls_port", return_value=(True, 110.0)
+    ):
         res_us = val.probe_gemini("162.35.51.215")
     assert res_us["ok"] is True
     assert res_us["country"] == "US"
+    assert res_us["assets_ok"] is True
+
+    # Candidate supporting CDN image assets beats one whose lh3.googleusercontent.com TLS fails
+    winner = val.select_best_candidate(
+        [
+            {"ip": "143.20.64.55", "ok": True, "country": "NL", "arr9x": True, "assets_ok": False, "latency_ms": 50.0},
+            {"ip": "151.247.25.223", "ok": True, "country": "GB", "arr9x": True, "assets_ok": True, "latency_ms": 120.0},
+        ],
+        prefer_country=["US", "NL", "DE", "GB"],
+    )
+    assert winner["ip"] == "151.247.25.223"
 
     wiz_ru = r'{"vXmutd":"%.@.\"RU\",\"ZZ\"]","ARR9x":false}'
     with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_ru, 40.0)):

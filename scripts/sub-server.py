@@ -2125,6 +2125,7 @@ def build_happ_routing_json():
             "domain:googleapis.com",
             "domain:gstatic.com",
             "domain:googleusercontent.com",
+            "domain:usercontent.goog",
             "domain:gvt1.com",
             "domain:googletagmanager.com",
             "domain:antigravity.google"
