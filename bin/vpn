@@ -52,6 +52,7 @@ Available Commands:
   clients [args]           Show active connected clients, nodes, and protocols
   image [action]           Check Docker image versions and freshness (check, fleet)
   adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
+  smartdns [action]        Manage self-hosted SmartDNS pool (status, check, sync)
   torrent [action]         Manage BitTorrent traffic policy (allow, block, status)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
   test remote [args]       Run synthetic E2E latency test via Clash API (Multi-Target)
@@ -2819,6 +2820,63 @@ with open('$manifest_file', 'w', encoding='utf-8') as f:
     esac
 }
 
+cmd_smartdns() {
+    local action="${1:-status}"
+    shift || true
+    local validator_script="${VPN_DIR}/scripts/smartdns-validator.py"
+    if [[ ! -f "$validator_script" ]]; then
+        validator_script="${REPO_ROOT}/scripts/smartdns-validator.py"
+    fi
+    if [[ ! -f "$validator_script" ]]; then
+        echo "Error: smartdns-validator.py not found in ${VPN_DIR}/scripts or ${REPO_ROOT}/scripts" >&2
+        return 1
+    fi
+
+    case "$action" in
+        status)
+            echo "=========================================================="
+            echo "              VPN Installer - SmartDNS Status             "
+            echo "=========================================================="
+            if command -v systemctl >/dev/null 2>&1; then
+                local svc_state timer_state
+                svc_state="$(systemctl is-active vpn-smartdns.service 2>/dev/null || echo inactive)"
+                timer_state="$(systemctl is-active vpn-smartdns-validator.timer 2>/dev/null || echo inactive)"
+                echo "Service (vpn-smartdns.service):          $svc_state"
+                echo "Timer   (vpn-smartdns-validator.timer):  $timer_state"
+            fi
+            run_python -c "
+import json, os, sys
+from pathlib import Path
+vpn_dir = Path(os.environ.get('VPN_DIR', sys.argv[1]))
+state_file = vpn_dir / 'smartdns-state.json'
+if not state_file.is_file():
+    print('State: not initialized yet (run: vpn smartdns check)')
+    sys.exit(0)
+data = json.loads(state_file.read_text(encoding='utf-8'))
+print(f\"Updated: {data.get('updated_at', 'unknown')}\")
+print('\nProviders:')
+for pid, p in (data.get('providers') or {}).items():
+    mark = 'OK' if p.get('healthy') else 'FAIL'
+    ips = ','.join(p.get('resolved_ips') or []) or p.get('last_error') or 'none'
+    print(f\"  - {pid:<18} [{mark}] {p.get('latency_ms', '-')}ms -> {ips}\")
+print('\nCategories:')
+for slug, c in (data.get('categories') or {}).items():
+    print(f\"  - {slug:<14} status={c.get('status')} ip={c.get('active_ip')} country={c.get('detected_country')} lat={c.get('latency_ms')}ms\")
+" "$VPN_DIR"
+            ;;
+        check)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --check "$@"
+            ;;
+        sync)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --sync "$@"
+            ;;
+        *)
+            echo "Usage: vpn smartdns [status|check|sync [--node <name>]]" >&2
+            return 1
+            ;;
+    esac
+}
+
 cmd_torrent() {
     local action="${1:-status}"
     local manifest_file="$VPN_DIR/manifest.json"
@@ -2951,6 +3009,9 @@ main() {
             ;;
         adguard)
             cmd_adguard "$@"
+            ;;
+        smartdns)
+            cmd_smartdns "$@"
             ;;
         torrent)
             cmd_torrent "$@"

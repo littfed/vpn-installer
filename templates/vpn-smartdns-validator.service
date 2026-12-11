@@ -1,0 +1,15 @@
+[Unit]
+Description=VPN Installer SmartDNS Pool Validator & SNI Health Check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/vpn-installer
+ExecStart=/usr/bin/python3 /opt/vpn-installer/scripts/smartdns-validator.py --vpn-dir /opt/vpn-installer --check
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

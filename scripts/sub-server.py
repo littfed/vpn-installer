@@ -1264,6 +1264,69 @@ def render_proto_card(title, subtitle, uri, qr_svg, is_tg=False, web_url=None, t
     """
 
 
+def _deterministic_uuid(seed: str) -> str:
+    h = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+    return f"{h[0:8]}-{h[8:12]}-4{h[13:16]}-8{h[17:20]}-{h[20:32]}"
+
+
+def build_dns_mobileconfig(base_url, sub_token, display_host=""):
+    parsed = urlparse(base_url) if base_url else None
+    host_raw = (display_host or (parsed.netloc if parsed else "") or "zzz.littfed.ru").strip()
+    if host_raw.endswith(":443"):
+        host_raw = host_raw[:-4]
+    host_clean = host_raw.split(":")[0] or "zzz.littfed.ru"
+    doh_url = f"https://{host_raw}/dns-query/{sub_token}"
+    outer_uuid = _deterministic_uuid(f"smartdns-outer:{host_clean}:{sub_token}")
+    inner_uuid = _deterministic_uuid(f"smartdns-inner:{host_clean}:{sub_token}")
+    rev_id = ".".join(reversed(host_clean.split("."))) if "." in host_clean else host_clean
+
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>DNSSettings</key>
+      <dict>
+        <key>DNSProtocol</key>
+        <string>HTTPS</string>
+        <key>ServerURL</key>
+        <string>{html.escape(doh_url)}</string>
+      </dict>
+      <key>PayloadDescription</key>
+      <string>SmartDNS Encrypted DNS-over-HTTPS Profile</string>
+      <key>PayloadDisplayName</key>
+      <string>SmartDNS ({html.escape(host_clean)})</string>
+      <key>PayloadIdentifier</key>
+      <string>{html.escape(rev_id)}.smartdns.dnssettings</string>
+      <key>PayloadType</key>
+      <string>com.apple.dnsSettings.managed</string>
+      <key>PayloadUUID</key>
+      <string>{inner_uuid}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Self-Hosted SmartDNS DoH profile without VPN</string>
+  <key>PayloadDisplayName</key>
+  <string>SmartDNS без VPN ({html.escape(host_clean)})</string>
+  <key>PayloadIdentifier</key>
+  <string>{html.escape(rev_id)}.smartdns.profile</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>{outer_uuid}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+"""
+
+
 def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     username = html.escape(user.get("name", "User"))
     sub_token = user.get("sub_token", "")
@@ -1437,6 +1500,26 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     awg_zip_url = f"{base_url}?format=awg-zip"
     amnezia_vpn_url = f"{base_url}?format=amnezia"
     _, all_nodes_vpn_uri = build_amnezia_config(manifest, user, vpn_dir)
+    host_no_port = host_hdr[:-4] if host_hdr.endswith(":443") else host_hdr
+    dot_host = html.escape(host_no_port.split(":")[0] or "zzz.littfed.ru")
+    doh_url = html.escape(f"https://{host_no_port}/dns-query/{sub_token}")
+    plain_dns_ip = html.escape(manifest.get("server", {}).get("ipv4") or "82.146.63.67")
+    mobileconfig_url = html.escape(f"{base_url}/dns.mobileconfig")
+    smartdns_badge = "Активен"
+    if vpn_dir:
+        s_file = os.path.join(vpn_dir, "smartdns-state.json")
+        if os.path.isfile(s_file):
+            try:
+                with open(s_file, "r", encoding="utf-8") as sf:
+                    s_data = json.load(sf)
+                healthy_cnt = sum(
+                    1 for c in (s_data.get("categories") or {}).values()
+                    if isinstance(c, dict) and c.get("status") == "healthy"
+                )
+                if healthy_cnt:
+                    smartdns_badge = f"Активен ({healthy_cnt} AI)"
+            except Exception:
+                pass
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -1645,6 +1728,39 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
           💡 <strong>Параметры для удаленного тестирования:</strong><br>
           • Добавьте <code>?lan=1</code> к ссылке подписки, чтобы открыть дашборд со смартфона на ПК по Wi-Fi (<code>http://&lt;IP-телефона&gt;:9090/ui</code>).<br>
           • Чтобы сменить порт контроллера, используйте <code>?api_port=9095</code>.
+        </div>
+      </div>
+    </div>
+
+    <h2 class="section-title">🧠 SmartDNS без VPN (Gemini, ChatGPT, Claude)</h2>
+    <div class="card" style="margin-bottom: 24px; border-left: 4px solid var(--primary);">
+      <div class="card-header">
+        <div>
+          <h3 class="proto-title">🌐 SmartDNS для устройств без VPN-клиента</h3>
+          <p class="proto-desc" style="margin-top: 4px;">
+            Разблокирует Gemini, AI Studio, ChatGPT и Claude без шифрования всего трафика: российские сайты (.ru/банки) идут напрямую.
+          </p>
+        </div>
+        <span class="badge badge-healthy">{smartdns_badge}</span>
+      </div>
+      <div style="margin-top: 14px; display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <span style="font-size: 13px; color: #cbd5e1;">🔒 <strong>DoH URL (браузеры / iOS / macOS / ПК):</strong></span>
+          <code style="background: rgba(0,0,0,0.35); padding: 5px 10px; border-radius: 6px; font-family: monospace; color: #38bdf8; font-size: 12px; word-break: break-all;">{doh_url}</code>
+          <button class="btn btn-outline" style="padding: 5px 12px; font-size: 12px;" onclick="copyText('{doh_url}', this)">📋 Копировать DoH</button>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <span style="font-size: 13px; color: #cbd5e1;">🤖 <strong>Android Private DNS (DoT hostname):</strong></span>
+          <code style="background: rgba(0,0,0,0.35); padding: 5px 10px; border-radius: 6px; font-family: monospace; color: #38bdf8; font-size: 12px;">{dot_host}</code>
+          <button class="btn btn-outline" style="padding: 5px 12px; font-size: 12px;" onclick="copyText('{dot_host}', this)">📋 Копировать DoT</button>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <span style="font-size: 13px; color: #cbd5e1;">📡 <strong>Обычный DNS IPv4 (UDP/TCP 53 для роутера / SmartTV):</strong></span>
+          <code style="background: rgba(0,0,0,0.35); padding: 5px 10px; border-radius: 6px; font-family: monospace; color: #38bdf8; font-size: 12px;">{plain_dns_ip}</code>
+          <button class="btn btn-outline" style="padding: 5px 12px; font-size: 12px;" onclick="copyText('{plain_dns_ip}', this)">📋 Копировать IP</button>
+        </div>
+        <div class="button-row" style="margin-top: 4px;">
+          <a class="btn btn-primary" href="{mobileconfig_url}" download="smartdns.mobileconfig">🍎 Скачать профиль iOS/macOS (.mobileconfig)</a>
         </div>
       </div>
     </div>
@@ -2155,12 +2271,13 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
 
         path_format_tg = False
         path_format_shadowrocket = False
+        path_format_mobileconfig = False
         m_sr = re.match(r"^/sub/shadowrocket/([a-zA-Z0-9_-]+)$", path)
         if m_sr:
             token = m_sr.group(1)
             path_format_shadowrocket = True
         else:
-            m = re.match(r"^/sub/([a-zA-Z0-9_-]+)(?:/(tg|telegram|mtproto|shadowrocket|conf))?$", path)
+            m = re.match(r"^/sub/([a-zA-Z0-9_-]+)(?:/(tg|telegram|mtproto|shadowrocket|conf|dns\.mobileconfig))?$", path)
             if not m:
                 m_tg = re.match(r"^/tg/([a-zA-Z0-9_-]+)$", path)
                 if m_tg:
@@ -2179,6 +2296,8 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
                     path_format_tg = True
                 elif sub_tail in ("shadowrocket", "conf"):
                     path_format_shadowrocket = True
+                elif sub_tail == "dns.mobileconfig":
+                    path_format_mobileconfig = True
         vpn_dir = self.server.vpn_dir
         users_file = os.path.join(vpn_dir, "users.json")
         manifest_file = os.path.join(vpn_dir, "manifest.json")
@@ -2234,13 +2353,17 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         selected_format = "base64"
         if fmt and fmt.lower() in ("tg_data", "tg-data", "data"):
             selected_format = "tg_data"
+        elif path_format_mobileconfig:
+            selected_format = "mobileconfig"
         elif path_format_tg:
             selected_format = "tg"
         elif path_format_shadowrocket:
             selected_format = "shadowrocket"
         elif fmt:
             fmt_lower = fmt.lower()
-            if fmt_lower in ("shadowrocket", "conf", "sr"):
+            if fmt_lower in ("mobileconfig", "dns.mobileconfig"):
+                selected_format = "mobileconfig"
+            elif fmt_lower in ("shadowrocket", "conf", "sr"):
                 selected_format = "shadowrocket"
             elif fmt_lower in ("tg", "telegram", "mtproto"):
                 selected_format = "tg"
@@ -2292,6 +2415,11 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             payload = build_dashboard_html(manifest_data, target_user, vpn_dir, base_url).encode("utf-8")
             content_type = "text/html; charset=utf-8"
             filename = "dashboard.html"
+        elif selected_format == "mobileconfig":
+            payload = build_dns_mobileconfig(base_url, token, host_hdr).encode("utf-8")
+            content_type = "application/x-apple-aspen-config; charset=utf-8"
+            filename = "smartdns.mobileconfig"
+            is_attachment = True
         elif selected_format == "shadowrocket":
             payload = build_shadowrocket_conf(manifest_data, target_user, vpn_dir, base_url).encode("utf-8")
             content_type = "text/plain; charset=utf-8"
