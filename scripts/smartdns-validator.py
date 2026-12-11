@@ -669,66 +669,88 @@ def _leading_spaces(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def render_adguard_with_smartdns_rewrites(
-    yaml_text: str,
-    cfg: Dict[str, Any],
-    state: Dict[str, Any],
-) -> str:
-    """Update dns.rewrites in AdGuardHome.yaml without PyYAML, preserving other settings and custom rewrites."""
-    active_rewrites, all_smartdns_domains = _collect_active_rewrites(cfg, state)
-    lines = yaml_text.splitlines()
-    had_trailing_nl = yaml_text.endswith("\n") or not yaml_text
-
-    dns_idx = None
+def _find_yaml_section_bounds(lines: List[str], section_name: str) -> Optional[Tuple[int, int, str]]:
+    sec_re = re.compile(rf"^{re.escape(section_name)}:\s*(?:#.*)?$")
+    sec_idx = None
     for idx, line in enumerate(lines):
-        if re.match(r"^dns:\s*(?:#.*)?$", line):
-            dns_idx = idx
+        if sec_re.match(line):
+            sec_idx = idx
             break
-
-    if dns_idx is None:
-        block = ["dns:", "  rewrites:"]
-        if not active_rewrites:
-            block = ["dns:", "  rewrites: []"]
-        else:
-            for dom, ip in active_rewrites:
-                block.append(f"    - domain: {dom}")
-                block.append(f"      answer: {ip}")
-        out_lines = lines + block
-        return "\n".join(out_lines) + ("\n" if had_trailing_nl else "")
-
-    dns_end = len(lines)
-    for idx in range(dns_idx + 1, len(lines)):
+    if sec_idx is None:
+        return None
+    sec_end = len(lines)
+    for idx in range(sec_idx + 1, len(lines)):
         stripped = lines[idx].strip()
         if not stripped or stripped.startswith("#"):
             continue
         if _leading_spaces(lines[idx]) == 0:
-            dns_end = idx
+            sec_end = idx
             break
-
-    dns_indent = "  "
-    for idx in range(dns_idx + 1, dns_end):
+    sec_indent = "  "
+    for idx in range(sec_idx + 1, sec_end):
         stripped = lines[idx].strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent_n = _leading_spaces(lines[idx])
         if indent_n > 0 and not stripped.startswith("-"):
-            dns_indent = " " * indent_n
+            sec_indent = " " * indent_n
+            break
+    return sec_idx, sec_end, sec_indent
+
+
+def render_adguard_with_smartdns_rewrites(
+    yaml_text: str,
+    cfg: Dict[str, Any],
+    state: Dict[str, Any],
+) -> str:
+    """Update filtering.rewrites (or dns.rewrites) in AdGuardHome.yaml without PyYAML."""
+    active_rewrites, all_smartdns_domains = _collect_active_rewrites(cfg, state)
+    lines = yaml_text.splitlines()
+    had_trailing_nl = yaml_text.endswith("\n") or not yaml_text
+
+    filtering_bounds = _find_yaml_section_bounds(lines, "filtering")
+    dns_bounds = _find_yaml_section_bounds(lines, "dns")
+    rewrites_re = re.compile(r"^\s+rewrites:\s*(?:\[\s*\])?\s*(?:#.*)?$")
+
+    # Prefer section that already contains rewrites: (checking filtering: first, then dns:).
+    target_bounds = None
+    rewrites_idx = None
+    for candidate in (filtering_bounds, dns_bounds):
+        if candidate is None:
+            continue
+        c_idx, c_end, _ = candidate
+        for idx in range(c_idx + 1, c_end):
+            if rewrites_re.match(lines[idx]):
+                target_bounds = candidate
+                rewrites_idx = idx
+                break
+        if target_bounds is not None:
             break
 
-    rewrites_idx = None
-    rewrites_re = re.compile(r"^\s+rewrites:\s*(?:\[\s*\])?\s*(?:#.*)?$")
-    for idx in range(dns_idx + 1, dns_end):
-        if rewrites_re.match(lines[idx]):
-            rewrites_idx = idx
-            break
+    if target_bounds is None:
+        target_bounds = filtering_bounds or dns_bounds
+
+    if target_bounds is None:
+        block = ["filtering:", "  rewrites:"]
+        if not active_rewrites:
+            block = ["filtering:", "  rewrites: []"]
+        else:
+            for dom, ip in active_rewrites:
+                block.append(f"    - domain: {dom}")
+                block.append(f"      answer: {ip}")
+                block.append("      enabled: true")
+        out_lines = lines + block
+        return "\n".join(out_lines) + ("\n" if had_trailing_nl else "")
+
+    sec_idx, sec_end, sec_indent = target_bounds
 
     preserved_items: List[List[str]] = []
     item_indent_n: Optional[int] = None
     if rewrites_idx is not None:
         rewrites_indent_n = _leading_spaces(lines[rewrites_idx])
         rewrites_indent = " " * rewrites_indent_n
-        rewrites_end = dns_end
-        for idx in range(rewrites_idx + 1, dns_end):
+        rewrites_end = sec_end
+        for idx in range(rewrites_idx + 1, sec_end):
             stripped = lines[idx].strip()
             if not stripped or stripped.startswith("#"):
                 continue
@@ -769,9 +791,9 @@ def render_adguard_with_smartdns_rewrites(
                 filtered_items.append(item_lines)
         preserved_items = filtered_items
     else:
-        rewrites_indent = dns_indent
-        rewrites_idx = dns_end
-        while rewrites_idx > dns_idx + 1 and not lines[rewrites_idx - 1].strip():
+        rewrites_indent = sec_indent
+        rewrites_idx = sec_end
+        while rewrites_idx > sec_idx + 1 and not lines[rewrites_idx - 1].strip():
             rewrites_idx -= 1
         rewrites_end = rewrites_idx
 
@@ -791,6 +813,7 @@ def render_adguard_with_smartdns_rewrites(
         for dom, ip in active_rewrites:
             new_block.append(f"{item_indent}- domain: {dom}")
             new_block.append(f"{entry_indent}answer: {ip}")
+            new_block.append(f"{entry_indent}enabled: true")
 
     out_lines = lines[:rewrites_idx] + new_block + lines[rewrites_end:]
     return "\n".join(out_lines) + ("\n" if had_trailing_nl else "")
@@ -1001,13 +1024,14 @@ def sync_node(
         new_sb_cfg = patch_singbox_for_smartdns(sb_cfg, cfg, state)
         new_sb_raw = json.dumps(new_sb_cfg, indent=2, ensure_ascii=False) + "\n"
 
-        # Step 4: Back up and write atomically
+        # Step 4: Back up, stop AdGuard Home before writing YAML so shutdown flush doesn't clobber edits, and write atomically
         t.put_bytes_atomic(ag_yaml.encode("utf-8"), f"{_ADGUARD_REMOTE_PATH}.bak.smartdns", mode=0o644)
         t.put_bytes_atomic(sb_raw.encode("utf-8"), f"{_SINGBOX_REMOTE_PATH}.bak.smartdns", mode=0o600)
+        t.exec_cmd("docker stop adguardhome 2>/dev/null || true", timeout=20)
         t.put_bytes_atomic(new_ag_yaml.encode("utf-8"), _ADGUARD_REMOTE_PATH, mode=0o644)
         t.put_bytes_atomic(new_sb_raw.encode("utf-8"), _SINGBOX_REMOTE_PATH, mode=0o600)
 
-        # Step 5: Validate sing-box config before restarting
+        # Step 5: Validate sing-box config before starting/restarting containers
         check_cmd = (
             "if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx sing-box-vpn; then "
             "docker exec sing-box-vpn sing-box check -c /etc/sing-box/config.json; "
@@ -1017,10 +1041,11 @@ def sync_node(
         if rc_chk != 0:
             t.put_bytes_atomic(ag_yaml.encode("utf-8"), _ADGUARD_REMOTE_PATH, mode=0o644)
             t.put_bytes_atomic(sb_raw.encode("utf-8"), _SINGBOX_REMOTE_PATH, mode=0o600)
+            t.exec_cmd("docker start adguardhome 2>/dev/null || true", timeout=20)
             return False, f"sing-box check failed; restored backups: {err_chk or out_chk}"
 
-        # Step 6: Restart containers
-        restart_cmd = "docker restart adguardhome sing-box-vpn || systemctl restart adguardhome sing-box"
+        # Step 6: Start/restart containers cleanly
+        restart_cmd = "(docker start adguardhome && docker restart sing-box-vpn) || systemctl restart adguardhome sing-box"
         rc_rst, out_rst, err_rst = t.exec_cmd(restart_cmd, timeout=45)
         if rc_rst != 0:
             return False, f"Container restart failed: {err_rst or out_rst}"

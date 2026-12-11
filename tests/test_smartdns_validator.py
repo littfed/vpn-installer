@@ -343,3 +343,29 @@ def test_probe_gemini_parses_wiz_array_format_and_rejects_ru():
     assert res_ru["error"] == "blocked_country:RU"
 
 
+def test_render_adguard_updates_filtering_rewrites_section_with_enabled_true():
+    cfg = {
+        "categories": {
+            "gemini": {"domains": ["gemini.google.com"]},
+        }
+    }
+    state = {
+        "categories": {
+            "gemini": {"active_ip": "143.20.64.55", "status": "healthy"},
+        }
+    }
+    real_ag = (
+        "dns:\n"
+        "  port: 53\n"
+        "filtering:\n"
+        "  filtering_enabled: true\n"
+        "  rewrites: []\n"
+        "  rewrites_enabled: true\n"
+    )
+    rendered = val.render_adguard_with_smartdns_rewrites(real_ag, cfg, state)
+    assert "filtering:\n  filtering_enabled: true\n  rewrites:\n" in rendered
+    assert "    - domain: gemini.google.com\n      answer: 143.20.64.55\n      enabled: true\n" in rendered
+    assert rendered.count("rewrites:") == 1
+
+
+
