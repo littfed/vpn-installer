@@ -556,6 +556,9 @@ echo "=========================================================="
 
 На платформе iOS из-за политики Apple полноценный прямой запуск бинарного Sing-box ограничен. Используются специализированные GUI-оболочки на базе сетевого расширения iOS Network Extension (PacketTunnelProvider).
 
+> [!NOTE]
+> **Актуализация для РФ (2026):** Приложения `Hiddify`, `Streisand` и `FoXray` (а также `Happ`, `V2Box`, `v2RayTun`, `sing-box` и `Stash`) были в основном удалены или скрыты из российского App Store к 2026 году. Актуальная инструкция по установке клиентов из РФ (`Karing` в RU App Store, `Clash Mi` через TestFlight, скачивание через второй зарубежный Apple ID без выхода из iCloud), обходу лимита памяти iOS Jetsam (15–50 МБ) и нативному SmartDNS `.mobileconfig` вынесена в отдельное руководство: [apple-clients-ru-and-config-guide.md](./apple-clients-ru-and-config-guide.md).
+
 #### 1. Hiddify (iOS) — *Рекомендуемый*
 - **Шаг 1. Импорт:** Скопировать `vless://...` в буфер обмена. Открыть Hiddify -> Нажать большую иконку «+» в правом верхнем углу -> Выбрать «Добавить из буфера обмена».
 - **Шаг 2. Активация режима маршрутизации:**
@@ -618,6 +621,9 @@ Android предоставляет максимальную гибкость б�
 ### 3.4. Настройка на Windows и macOS (Hiddify Desktop)
 
 Приложение **Hiddify Desktop** является кроссплатформенным эталонным клиентом на базе ядра Sing-box, предоставляющим удобный GUI для Windows, macOS и Linux.
+
+> [!NOTE]
+> **Дополнительно для macOS (2026):** На macOS отсутствуют ограничения App Store, поэтому помимо `Hiddify Desktop` через `.dmg` / GitHub Releases / Homebrew доступны `Clash Verge Rev`, `Mihomo Party`, `Clash Mi`, `sing-box (SFM)` и `Happ Desktop`. Подробный разбор клиентов для macOS, отличий профилей `SFM` vs `SFI` и настройки нативного DoH `.mobileconfig` см. в [apple-clients-ru-and-config-guide.md](./apple-clients-ru-and-config-guide.md).
 
 ```mermaid
 flowchart LR

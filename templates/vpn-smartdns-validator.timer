@@ -1,0 +1,12 @@
+[Unit]
+Description=Run SmartDNS Pool Validator every 10 minutes
+After=network-online.target
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=10min
+RandomizedDelaySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

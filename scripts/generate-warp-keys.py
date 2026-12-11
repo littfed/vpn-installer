@@ -10,12 +10,45 @@ import base64
 import datetime
 import json
 import os
+import socket
 import sys
 import urllib.request
 
 # Curve25519 (X25519) pure Python Montgomery ladder implementation (RFC 7748)
 P = 2**255 - 19
 A24 = 121665
+
+CANDIDATE_ENDPOINTS = [
+    ("162.159.192.1", 2408),
+    ("162.159.193.1", 2408),
+    ("162.159.193.1", 500),
+    ("162.159.193.1", 4500),
+    ("188.114.96.1", 2408),
+    ("188.114.96.1", 500),
+    ("188.114.96.1", 4500),
+    ("188.114.97.1", 2408),
+    ("188.114.97.1", 500),
+    ("188.114.97.1", 4500),
+]
+
+
+def probe_endpoint_socket(ip: str, port: int, timeout: float = 1.0) -> bool:
+    """Best-effort check to verify UDP socket connectivity."""
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        sock.connect((ip, port))
+        sock.send(b"\x01\x00\x00\x00" + b"\x00" * 28)
+        return True
+    except Exception:
+        return False
+    finally:
+        if sock:
+            try:
+                sock.close()
+            except Exception:
+                pass
 
 
 def x25519_scalar_mult(scalar_bytes: bytes, point_bytes: bytes) -> bytes:
@@ -120,7 +153,46 @@ def register_warp(public_key: str, api_url: str = None, timeout: int = 15) -> di
         return json.loads(resp.read().decode("utf-8"))
 
 
-def parse_warp_response(resp_data: dict, priv_key: str, pub_key: str) -> dict:
+def bind_license_key(
+    account_id: str,
+    token: str,
+    license_key: str,
+    api_url: str = None,
+    timeout: int = 15,
+) -> bool:
+    """Attaches a custom license key (WARP+ / Zero Trust) to the registered account."""
+    if not license_key or not account_id or not token:
+        return False
+    base_url = (
+        api_url.rsplit("/reg", 1)[0]
+        if api_url and "/reg" in api_url
+        else "https://api.cloudflareclient.com/v0a2158"
+    )
+    url = f"{base_url}/reg/{account_id}/account"
+    headers = {
+        "User-Agent": "okhttp/3.12.1",
+        "Content-Type": "application/json; charset=UTF-8",
+        "Authorization": f"Bearer {token}",
+    }
+    payload = {"license": license_key}
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="PUT",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return bool(data.get("success", True) or data.get("result", {}).get("account_type"))
+    except Exception as e:
+        sys.stderr.write(f"Warning: Failed to bind WARP license key: {e}\n")
+        return False
+
+
+def parse_warp_response(
+    resp_data: dict, priv_key: str, pub_key: str, probe_endpoints: bool = False
+) -> dict:
     """Extracts WireGuard configuration parameters and 3-byte reserved ID."""
     config = resp_data.get("result", resp_data).get("config", {})
     client_id = config.get("client_id", "")
@@ -177,6 +249,13 @@ def parse_warp_response(resp_data: dict, priv_key: str, pub_key: str) -> dict:
     # If domain engage.cloudflareclient.com, prefer Anycast IP
     if server == "engage.cloudflareclient.com":
         server = "162.159.192.1"
+
+    if probe_endpoints:
+        for c_ip, c_port in CANDIDATE_ENDPOINTS:
+            if probe_endpoint_socket(c_ip, c_port):
+                server = c_ip
+                server_port = c_port
+                break
 
     outbound_block = {
         "type": "wireguard",
@@ -242,19 +321,50 @@ def main():
         default=15,
         help="HTTP request timeout in seconds (default: 15)",
     )
+    parser.add_argument(
+        "--license-key",
+        default=os.environ.get("WARP_LICENSE_KEY", ""),
+        help="Optional Cloudflare WARP+ / Zero Trust license key",
+    )
+    parser.add_argument(
+        "--probe-endpoints",
+        action="store_true",
+        help="Actively probe candidate Anycast endpoints to select a responsive peer",
+    )
     args = parser.parse_args()
 
     priv_key, pub_key = generate_wireguard_keypair()
+    resp = {}
+    reg_id = ""
+    token = ""
+    license_applied = False
+
     try:
         resp = register_warp(
             pub_key, api_url=args.api_url, timeout=args.timeout
         )
-        data = parse_warp_response(resp, priv_key, pub_key)
+        res_dict = resp.get("result", resp)
+        reg_id = res_dict.get("id", "")
+        token = res_dict.get("token", "")
+        if args.license_key and reg_id and token:
+            license_applied = bind_license_key(
+                reg_id,
+                token,
+                args.license_key,
+                api_url=args.api_url,
+                timeout=args.timeout,
+            )
+        data = parse_warp_response(
+            resp, priv_key, pub_key, probe_endpoints=args.probe_endpoints
+        )
     except Exception as e:
         sys.stderr.write(f"Error registering Cloudflare WARP account: {e}\n")
         # In fallback mode, provide clean default values so config can still be prepared
-        data = parse_warp_response({}, priv_key, pub_key)
+        data = parse_warp_response(
+            {}, priv_key, pub_key, probe_endpoints=args.probe_endpoints
+        )
 
+    data["license_applied"] = license_applied
     out_json = json.dumps(data, indent=2)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:

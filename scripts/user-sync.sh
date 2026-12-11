@@ -56,12 +56,13 @@ if os.path.exists(users_file):
         sys.exit(f"Error reading {users_file}: {e}")
 
 # Load base config
+m = {}
 server_domain = ""
 if os.path.exists(manifest_file):
     try:
         with open(manifest_file, "r", encoding="utf-8") as mf:
-            m_data = json.load(mf)
-            server_domain = m_data.get("server", {}).get("domain", "")
+            m = json.load(mf)
+            server_domain = m.get("server", {}).get("domain", "")
     except Exception:
         pass
 if not server_domain:
@@ -73,32 +74,34 @@ if os.path.exists(config_file):
 elif os.path.exists(template_file):
     with open(template_file, "r", encoding="utf-8") as f:
         t_text = f.read()
-    if os.path.exists(manifest_file):
-        with open(manifest_file, "r", encoding="utf-8") as mf:
-            m = json.load(mf)
-            node_uuid = m.get("node_uuid", "")
-            reality = m.get("protocols", {}).get("vless_reality", {})
-            hy2 = m.get("protocols", {}).get("hysteria2", {})
-            warp = m.get("protocols", {}).get("warp", {})
-            reality_sni = server_domain if server_domain else reality.get("sni", "")
-            reality_handshake = reality.get("handshake", {})
-            handshake_server = "127.0.0.1" if server_domain else reality_handshake.get("server", reality_sni)
-            handshake_port = str(8443 if server_domain else reality_handshake.get("server_port", 443))
-            t_text = t_text.replace("__NODE_UUID__", node_uuid)
-            t_text = t_text.replace("__REALITY_SNI__", reality_sni)
-            t_text = t_text.replace("__REALITY_HANDSHAKE_SERVER__", handshake_server)
-            t_text = t_text.replace("__REALITY_HANDSHAKE_PORT__", handshake_port)
-            t_text = t_text.replace("__REALITY_PRIVATE_KEY__", reality.get("private_key", ""))
-            t_text = t_text.replace("__REALITY_SHORT_ID__", reality.get("short_id", ""))
-            t_text = t_text.replace("__HYSTERIA2_PASSWORD__", hy2.get("password", ""))
-            t_text = t_text.replace("__HYSTERIA2_OBFS_PASSWORD__", hy2.get("obfs_password", ""))
-            t_text = t_text.replace("__WARP_LOCAL_IPV4__", warp.get("local_address", ["172.16.0.2/32"])[0])
-            t_text = t_text.replace("__WARP_LOCAL_IPV6__", warp.get("local_address", ["", "2606:4700:110:8fbb:bdf2:a2f6:a188:94d6/128"])[1])
-            t_text = t_text.replace("__WARP_PRIVATE_KEY__", warp.get("private_key", ""))
-            t_text = t_text.replace("__WARP_PEER_PUBLIC_KEY__", warp.get("peer_public_key", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="))
-            t_text = t_text.replace("__WARP_RESERVED__", json.dumps(warp.get("reserved", [0, 0, 0])))
-            t_text = t_text.replace("__WARP_SERVER__", warp.get("server", "162.159.192.1"))
-            t_text = t_text.replace("__WARP_PORT__", str(warp.get("server_port", 2408)))
+    if m:
+        node_uuid = m.get("node_uuid", "")
+        reality = m.get("protocols", {}).get("vless_reality", {})
+        hy2 = m.get("protocols", {}).get("hysteria2", {})
+        warp = m.get("protocols", {}).get("warp", {})
+        reality_sni = server_domain if server_domain else reality.get("sni", "")
+        reality_handshake = reality.get("handshake", {})
+        handshake_server = "127.0.0.1" if server_domain else reality_handshake.get("server", reality_sni)
+        handshake_port = str(8444 if server_domain else reality_handshake.get("server_port", 443))
+        t_text = t_text.replace("__NODE_UUID__", node_uuid)
+        t_text = t_text.replace("__REALITY_SNI__", reality_sni)
+        t_text = t_text.replace("__REALITY_HANDSHAKE_SERVER__", handshake_server)
+        t_text = t_text.replace("__REALITY_HANDSHAKE_PORT__", handshake_port)
+        t_text = t_text.replace("__REALITY_PRIVATE_KEY__", reality.get("private_key", ""))
+        t_text = t_text.replace("__REALITY_SHORT_ID__", reality.get("short_id", ""))
+        t_text = t_text.replace("__HYSTERIA2_PASSWORD__", hy2.get("password", ""))
+        t_text = t_text.replace("__HYSTERIA2_OBFS_PASSWORD__", hy2.get("obfs_password", ""))
+        t_text = t_text.replace("__WARP_LOCAL_IPV4__", warp.get("local_address", ["172.16.0.2/32"])[0])
+        t_text = t_text.replace("__WARP_LOCAL_IPV6__", warp.get("local_address", ["", "2606:4700:110:8fbb:bdf2:a2f6:a188:94d6/128"])[1])
+        t_text = t_text.replace("__WARP_PRIVATE_KEY__", warp.get("private_key", ""))
+        t_text = t_text.replace("__WARP_PEER_PUBLIC_KEY__", warp.get("peer_public_key", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="))
+        t_text = t_text.replace("__WARP_RESERVED__", json.dumps(warp.get("reserved", [0, 0, 0])))
+        t_text = t_text.replace("__WARP_SERVER__", warp.get("server", "162.159.192.1"))
+        t_text = t_text.replace("__WARP_PORT__", str(warp.get("server_port", 2408)))
+        stls = m.get("protocols", {}).get("shadowtls", {})
+        t_text = t_text.replace("__SHADOWTLS_PASSWORD__", stls.get("password", ""))
+        t_text = t_text.replace("__SHADOWTLS_DECOY_SERVER__", stls.get("decoy_sni", "gateway.icloud.com"))
+        t_text = t_text.replace("__SS_2022_KEY__", stls.get("ss_key", ""))
     config = json.loads(t_text)
 else:
     sys.exit("Error: Neither config.json nor config.json.template was found.")
@@ -111,7 +114,7 @@ for inbound in config.get("inbounds", []):
             inbound["tls"]["server_name"] = server_domain
             inbound["tls"]["reality"]["handshake"] = {
                 "server": "127.0.0.1",
-                "server_port": 8443
+                "server_port": 8444
             }
         vless_users = [
             {
@@ -143,6 +146,11 @@ for inbound in config.get("inbounds", []):
             }
         ]
     elif ib_type == "shadowsocks":
+        # Internal loopback detour for ShadowTLS should not have multi-user overrides
+        if inbound.get("tag") == "ss-in":
+            if "users" in inbound:
+                del inbound["users"]
+            continue
         ss_users = [
             {
                 "name": u.get("name", "user"),
@@ -172,6 +180,63 @@ for inbound in config.get("inbounds", []):
                 "password": "disabled"
             }
         ]
+
+# Apply WARP profile and BitTorrent rules from manifest
+warp_meta = m.get("protocols", {}).get("warp", {})
+warp_profile = warp_meta.get("profile", "ai")
+warp_enabled = warp_meta.get("enabled", True) if warp_profile != "disabled" else False
+
+if not warp_enabled or warp_profile == "disabled":
+    config["endpoints"] = [ep for ep in config.get("endpoints", []) if ep.get("tag") != "warp-out"]
+    config["outbounds"] = [ob for ob in config.get("outbounds", []) if ob.get("tag") != "warp-failover"]
+    for r in config.get("route", {}).get("rules", []):
+        if r.get("outbound") == "warp-failover":
+            r["outbound"] = "direct"
+    config.get("route", {})["final"] = "direct"
+elif warp_profile == "full":
+    config.get("route", {})["final"] = "warp-failover"
+    filtered_rules = []
+    for r in config.get("route", {}).get("rules", []):
+        if r.get("rule_set") == ["geosite-google"] and r.get("outbound") == "direct":
+            continue
+        if r.get("domain_suffix") == [".cloudflare.com"] and r.get("outbound") == "direct":
+            continue
+        filtered_rules.append(r)
+    config["route"]["rules"] = filtered_rules
+else:
+    config.get("route", {})["final"] = "direct"
+
+# Strip IPv6 from warp-out if host lacks default IPv6 route
+import subprocess
+has_ipv6_route = False
+try:
+    r_v6 = subprocess.run(["ip", "-6", "route", "show", "default"], capture_output=True, text=True, timeout=2)
+    if r_v6.returncode == 0 and "default" in r_v6.stdout:
+        has_ipv6_route = True
+except Exception:
+    pass
+
+if not has_ipv6_route:
+    for ep in config.get("endpoints", []):
+        if ep.get("tag") == "warp-out":
+            ep["address"] = [a for a in ep.get("address", []) if ":" not in a]
+            for p in ep.get("peers", []):
+                p["allowed_ips"] = [ip for ip in p.get("allowed_ips", []) if ":" not in ip]
+
+sec = m.get("security", {})
+block_torrents = sec.get("block_torrents", True)
+for r in config.get("route", {}).get("rules", []):
+    if r.get("protocol") == "bittorrent":
+        r["outbound"] = "block" if block_torrents else "direct"
+
+if m.get("adguard", {}).get("enabled", False):
+    config["dns"] = {
+        "servers": [
+            {"tag": "dns-adguard", "type": "udp", "server": "127.0.0.1", "server_port": 53},
+            {"tag": "dns-direct", "type": "local"}
+        ],
+        "final": "dns-adguard"
+    }
 
 with open(output_file, "w", encoding="utf-8") as f:
     json.dump(config, f, indent=2, ensure_ascii=False)
@@ -243,32 +308,69 @@ if not awg or not awg.get("enabled", True):
 
 awg_port = awg.get("port", 48291)
 awg_priv = awg.get("private_key", "")
+awg_hpk = awg.get("header_protection_key", "")
+awg_psk = awg.get("preshared_key", "")
 awg_jc = awg.get("jc", 5)
-awg_jmin = awg.get("jmin", 40)
-awg_jmax = awg.get("jmax", 70)
-awg_s1 = awg.get("s1", 35)
-awg_s2 = awg.get("s2", 55)
-awg_h1 = awg.get("h1", 123456)
-awg_h2 = awg.get("h2", 234567)
-awg_h3 = awg.get("h3", 345678)
-awg_h4 = awg.get("h4", 456789)
+awg_jmin = awg.get("jmin", 10)
+awg_jmax = awg.get("jmax", 50)
+awg_s1 = awg.get("s1", 15)
+awg_s2 = awg.get("s2", 15)
+awg_s3 = awg.get("s3", 15)
+awg_s4 = awg.get("s4", 15)
+awg_h1 = awg.get("h1", 1)
+awg_h2 = awg.get("h2", 2)
+awg_h3 = awg.get("h3", 3)
+awg_h4 = awg.get("h4", 4)
+rekey_after = awg.get("rekey_after_time", "100-120")
+rekey_timeout = awg.get("rekey_timeout", "3-7")
+reject_after = awg.get("reject_after_time", "150-180")
+keepalive_timeout = awg.get("keepalive_timeout", "5-15")
+max_handshakes = awg.get("max_handshake_attempts", "15-20")
+random_trailers = awg.get("random_trailers", True)
+disable_cookies = awg.get("disable_cookies", True)
+i1 = awg.get("i1", "")
 
 lines = [
     "[Interface]",
     "Address = 10.8.0.1/16",
     f"ListenPort = {awg_port}",
     f"PrivateKey = {awg_priv}",
+]
+
+if awg_hpk:
+    lines.append(f"HeaderProtectionKey = {awg_hpk}")
+
+lines.extend([
     f"Jc = {awg_jc}",
     f"Jmin = {awg_jmin}",
     f"Jmax = {awg_jmax}",
     f"S1 = {awg_s1}",
     f"S2 = {awg_s2}",
+    f"S3 = {awg_s3}",
+    f"S4 = {awg_s4}",
     f"H1 = {awg_h1}",
     f"H2 = {awg_h2}",
     f"H3 = {awg_h3}",
     f"H4 = {awg_h4}",
-    ""
-]
+])
+
+if rekey_after:
+    lines.append(f"RekeyAfterTime = {rekey_after}")
+if rekey_timeout:
+    lines.append(f"RekeyTimeout = {rekey_timeout}")
+if reject_after:
+    lines.append(f"RejectAfterTime = {reject_after}")
+if keepalive_timeout:
+    lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
+if max_handshakes:
+    lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
+if random_trailers:
+    lines.append("RandomTrailers = on")
+if disable_cookies:
+    lines.append("DisableCookies = on")
+if i1:
+    lines.append(f"I1 = {i1}")
+lines.append("")
 
 users = []
 if os.path.exists(uf):
@@ -288,10 +390,13 @@ for u in users:
     for dev_name, dev_info in devs.items():
         dev_pub = dev_info.get("public_key", "")
         dev_ip = dev_info.get("ip", "10.8.0.2/32")
+        dev_psk = dev_info.get("preshared_key") or awg_psk
         if dev_pub:
             lines.append("[Peer]")
             lines.append(f"# User: {u_name} (device: {dev_name})")
             lines.append(f"PublicKey = {dev_pub}")
+            if dev_psk:
+                lines.append(f"PresharedKey = {dev_psk}")
             lines.append(f"AllowedIPs = {dev_ip}")
             lines.append("")
 
@@ -301,9 +406,15 @@ with open(out, "w", encoding="utf-8") as f:
     fi
 
     if [[ -f "$COMPOSE_FILE" ]] && command -v docker >/dev/null 2>&1; then
-        if docker compose -f "$COMPOSE_FILE" ps amneziawg 2>/dev/null | grep -E -q "Up|running"; then
-            if ! docker compose -f "$COMPOSE_FILE" exec -T amneziawg sh -c 'awg syncconf awg0 <(awg-quick strip /opt/amnezia/awg/awg0.conf)' 2>/dev/null; then
-                docker compose -f "$COMPOSE_FILE" restart amneziawg 2>/dev/null || true
+        local awg_cnt=""
+        if docker compose -f "$COMPOSE_FILE" ps amnezia-awg2 2>/dev/null | grep -E -q "Up|running"; then
+            awg_cnt="amnezia-awg2"
+        elif docker compose -f "$COMPOSE_FILE" ps amneziawg 2>/dev/null | grep -E -q "Up|running"; then
+            awg_cnt="amneziawg"
+        fi
+        if [[ -n "$awg_cnt" ]]; then
+            if ! docker compose -f "$COMPOSE_FILE" exec -T "$awg_cnt" sh -c 'awg syncconf awg0 <(awg-quick strip /opt/amnezia/awg/awg0.conf)' 2>/dev/null; then
+                docker compose -f "$COMPOSE_FILE" restart "$awg_cnt" 2>/dev/null || true
             fi
         fi
     fi

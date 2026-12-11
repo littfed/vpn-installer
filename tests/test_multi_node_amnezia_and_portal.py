@@ -12,9 +12,19 @@ import urllib.request
 import urllib.error
 import zipfile
 from pathlib import Path
+import importlib.util
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+sub_server = _load_module("sub_server", str(SCRIPTS_DIR / "sub-server.py"))
 
 
 def find_bash():
@@ -289,22 +299,41 @@ def test_sub_server_endpoints_and_web_portal(installed_env):
                 assert "device-2/RU-Master.conf" in namelist or "device-2/RU_Master.conf" in namelist
                 assert "device-2/Exit-Node.conf" in namelist or "device-2/Exit_Node.conf" in namelist
 
-        # 4. Test ?format=amnezia
+        # 4. Test ?format=amnezia (Amnezia .vpn file format with Qt qCompress payload)
         req = urllib.request.Request(f"{base_sub}?format=amnezia")
         with urllib.request.urlopen(req, timeout=3) as resp:
             assert resp.status == 200
-            assert resp.headers.get("Content-Type") == "application/json; charset=utf-8"
-            amnezia_data = json.loads(resp.read().decode("utf-8"))
+            assert resp.headers.get("Content-Type") == "application/x-amnezia-vpn; charset=utf-8"
+            file_body = resp.read().decode("utf-8").strip()
+            assert file_body.startswith("vpn://AAA")
+            decompressed = sub_server.quncompress_amnezia(file_body)
+            amnezia_data = json.loads(decompressed.decode("utf-8"))
             assert "containers" in amnezia_data
+            assert len(amnezia_data["containers"]) == 1
+            awg_c = amnezia_data["containers"][0]["awg"]
+            assert awg_c.get("isThirdPartyConfig") is True
             assert amnezia_data["defaultContainer"] == "amnezia-awg"
-            assert resp.headers.get("X-Amnezia-Vpn-Uri", "").startswith("vpn://")
+            assert resp.headers.get("X-Amnezia-Vpn-Uri", "").startswith("vpn://AAA")
+            # Verify clean last_config for official client
+            assert "RekeyAfterTime" not in awg_c.get("last_config", "")
+            assert "RandomTrailers" not in awg_c.get("last_config", "")
+
+        # 4b. Test ?format=amnezia&json=1 (JSON inspection)
+        req_json = urllib.request.Request(f"{base_sub}?format=amnezia&json=1")
+        with urllib.request.urlopen(req_json, timeout=3) as resp_json:
+            assert resp_json.status == 200
+            assert resp_json.headers.get("Content-Type") == "application/json; charset=utf-8"
+            json_data = json.loads(resp_json.read().decode("utf-8"))
+            assert json_data["defaultContainer"] == "amnezia-awg"
+            assert len(json_data["containers"]) == 1
+            assert json_data["containers"][0]["awg"].get("isThirdPartyConfig") is True
 
         # 5. Test ?format=amnezia-uri
         req = urllib.request.Request(f"{base_sub}?format=amnezia-uri")
         with urllib.request.urlopen(req, timeout=3) as resp:
             assert resp.status == 200
             uri_str = resp.read().decode("utf-8").strip()
-            assert uri_str.startswith("vpn://")
+            assert uri_str.startswith("vpn://AAA")
 
         # 6. Test Web Portal Dashboard (Browser User-Agent)
         headers = {

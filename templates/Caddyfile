@@ -1,7 +1,7 @@
 {
     admin off
     http_port 80
-    https_port 8443
+    https_port 8444
     default_sni localhost
 }
 
@@ -15,12 +15,14 @@
     }
 }
 
-# Decoy HTTPS on internal port 8443 (VLESS Reality fallback target)
+# Decoy HTTPS on internal port 8444 (VLESS Reality fallback target)
 # ACME HTTP-01 challenges are answered on port 80
-localhost:8443, :8443 {
+localhost:8444, :8444 {
     tls internal
     import security_headers
     reverse_proxy /sub/* 127.0.0.1:8088
+    reverse_proxy /dns-query* host.docker.internal:3000
+    reverse_proxy /adguard/* host.docker.internal:3000
     root * /usr/share/caddy
     file_server
 }
@@ -29,6 +31,8 @@ localhost:8443, :8443 {
 :80 {
     import security_headers
     reverse_proxy /sub/* 127.0.0.1:8088
+    reverse_proxy /dns-query* host.docker.internal:3000
+    reverse_proxy /adguard/* host.docker.internal:3000
     root * /usr/share/caddy
     file_server
 }

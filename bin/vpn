@@ -49,18 +49,27 @@ Available Commands:
   baseline [action]        Manage OS baseline snapshots (snapshot, rollback, list, show)
   rollback-baseline [name] Rollback system network & firewall to clean baseline snapshot
   doctor [--json]          Run deep node health diagnostics and validation audit
+  clients [args]           Show active connected clients, nodes, and protocols
+  image [action]           Check Docker image versions and freshness (check, fleet)
+  adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
+  smartdns [action]        Manage SmartDNS pool & inbox (status, check, sync, import, process, inbox-url, inbox-clear-url)
+  torrent [action]         Manage BitTorrent traffic policy (allow, block, status)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
+  test remote [args]       Run synthetic E2E latency test via Clash API (Multi-Target)
   probe [args]             Run Canary Probe synthetic audit from Russia against nodes
-  node <action> [args]     Fleet node management (list, add, remove, test)
+  node <action> [args]     Fleet node management (list, add, remove, test, check-images)
   uninstall [--force]      Uninstall node containers, firewall rules, and CLI
   help                     Show this help message
 
 Node Fleet Actions:
+  vpn clients [--user <u] [--node <n] [--json]
+                                Show active connected clients, nodes, and protocols
   vpn node list [--json]        List registered nodes in the fleet
   vpn node add <ip> [options]   Automated provisioning and registration of a new node
                                 Options: --name <name>, --user <user>, --password <pwd>, --key <path>
   vpn node remove <name|ip>     Remove a node from the fleet registry
   vpn node test [--node <name>] Run Canary Probe against fleet nodes
+  vpn node check-images [--json] Check Docker image freshness across all fleet nodes
 
 Probe Actions:
   vpn probe [--node <name>] [--protocol <vless|hy2|tuic|awg|mtproto>] [--json]
@@ -84,6 +93,7 @@ System Actions:
   vpn system disable-sub         Disable adaptive subscription endpoint
   vpn system status              Show subscription endpoint status
   vpn system harden [--dry-run]  Run OS security hardening (littfed/server-setup)
+  vpn system check-updates       Check for outdated Docker images (read-only)
 
 Maintenance Actions:
   vpn backup [file]              Create backup archive (.tar.gz)
@@ -144,13 +154,50 @@ cmd_status() {
     fi
     echo "Decoy SNI:     ${reality_sni:-unknown}"
     echo ""
+    local awg_status="48291/UDP (v2.0/v3.1 Header Protection)"
+    local mtp_status="${mtproto_port}/TCP (Fake-TLS Telemt v3)"
+    local adg_status=""
+    if [[ -f "$MANIFEST_FILE" ]]; then
+        local awg_is_en mtp_is_en adg_is_en
+        awg_is_en=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('false' if m.get('protocols',{}).get('amneziawg',{}).get('enabled') is False else 'true')" 2>/dev/null || echo "true")
+        mtp_is_en=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('false' if m.get('protocols',{}).get('mtproto',{}).get('enabled') is False else 'true')" 2>/dev/null || echo "true")
+        adg_is_en=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('true' if m.get('adguard',{}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+        if [[ "$awg_is_en" == "false" ]]; then
+            awg_status="[Disabled by profile]"
+        fi
+        if [[ "$mtp_is_en" == "false" ]]; then
+            mtp_status="[Disabled by profile]"
+        fi
+        if [[ "$adg_is_en" == "true" ]]; then
+            adg_status="  - AdGuard Home:   53/TCP+UDP, 853/TCP, DoH /dns-query"
+        fi
+    fi
+
     echo "Configured Services:"
     echo "  - VLESS Reality:  ${reality_port}/TCP (XTLS-Vision)"
     echo "  - Hysteria 2:     ${hy2_port}/UDP (Salamander Obfs)"
     echo "  - TUIC v5:        8443/UDP (BBR Congestion Control)"
-    echo "  - AmneziaWG:      48291/UDP (v2.0/v3.1 Header Protection)"
-    echo "  - MTProto Proxy:  ${mtproto_port}/TCP (Fake-TLS mtg v2)"
+    echo "  - AmneziaWG:      ${awg_status}"
+    echo "  - MTProto Proxy:  ${mtp_status}"
+    if [[ -n "$adg_status" ]]; then
+        echo "${adg_status}"
+    fi
     echo "  - Decoy (Caddy):  80/TCP & 127.0.0.1:8443 (HTTP-01 & Reality Fallback)"
+    echo ""
+
+    local warp_prof="ai (Smart Failover to Direct)"
+    local bt_policy="Blocked"
+    if [[ -f "$MANIFEST_FILE" ]]; then
+        warp_prof=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print(m.get('protocols',{}).get('warp',{}).get('profile','ai'))" 2>/dev/null || echo "ai")
+        local is_bt_blocked
+        is_bt_blocked=$(run_python -c "import json; m=json.load(open('$MANIFEST_FILE')); print('true' if m.get('security',{}).get('block_torrents', True) else 'false')" 2>/dev/null || echo "true")
+        if [[ "$is_bt_blocked" == "false" ]]; then
+            bt_policy="Allowed (Direct Egress only)"
+        fi
+    fi
+    echo "Egress & Routing Policy:"
+    echo "  - WARP Profile:   ${warp_prof}"
+    echo "  - BitTorrent:     ${bt_policy}"
     echo ""
 
     echo "--- Service Container Status ---"
@@ -286,13 +333,50 @@ trigger_sync() {
     if [[ -n "$sync_script" ]]; then
         VPN_DIR="$VPN_DIR" MOCK_SIGHUP_FILE="$MOCK_SIGHUP_FILE" bash "$sync_script"
     fi
+
+    local fm_script=""
+    if [[ -f "${VPN_DIR}/scripts/fleet-manager.py" ]]; then
+        fm_script="${VPN_DIR}/scripts/fleet-manager.py"
+    elif [[ -f "${SCRIPT_DIR}/../scripts/fleet-manager.py" ]]; then
+        fm_script="${SCRIPT_DIR}/../scripts/fleet-manager.py"
+    elif [[ -f "${SCRIPT_DIR}/fleet-manager.py" ]]; then
+        fm_script="${SCRIPT_DIR}/fleet-manager.py"
+    fi
+
+    if [[ -n "$fm_script" && -f "${VPN_DIR}/nodes.json" ]]; then
+        if [[ -f "${VPN_DIR}/test-servers.local.json" || -f "${VPN_DIR}/inventory.json" || -f "${SCRIPT_DIR}/../test-servers.local.json" ]]; then
+            run_python "$fm_script" --vpn-dir "$VPN_DIR" sync-users --quiet 2>/dev/null || true
+        fi
+    fi
 }
 
 cmd_user_add() {
-    local username="${1:-}"
+    local username=""
+    local tier="prod"
+    local nodes_arg=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --tier)
+                tier="${2:-prod}"
+                shift 2 || shift
+                ;;
+            --nodes)
+                nodes_arg="${2:-}"
+                shift 2 || shift
+                ;;
+            *)
+                if [[ -z "$username" ]]; then
+                    username="$1"
+                fi
+                shift
+                ;;
+        esac
+    done
+
     if [[ -z "$username" ]]; then
         echo "Error: Username is required." >&2
-        echo "Usage: vpn user add <name>" >&2
+        echo "Usage: vpn user add <name> [--tier prod|test] [--nodes <node1,node2|*>]" >&2
         return 1
     fi
 
@@ -314,6 +398,8 @@ from datetime import datetime, timezone
 users_file = sys.argv[1]
 username = sys.argv[2]
 manifest_file = sys.argv[3] if len(sys.argv) > 3 else ""
+tier = sys.argv[4] if len(sys.argv) > 4 else "prod"
+nodes_arg = sys.argv[5] if len(sys.argv) > 5 else ""
 
 data = {"users": []}
 if os.path.exists(users_file):
@@ -417,6 +503,7 @@ for u in users:
             devs["device-1"] = {
                 "private_key": u["awg"]["private_key"],
                 "public_key": u["awg"].get("public_key", ""),
+                "preshared_key": u["awg"].get("preshared_key") or base64.b64encode(secrets.token_bytes(32)).decode(),
                 "ip": u["awg"].get("ip") or allocate_awg_ip(users)
             }
     elif "device-1" not in devs:
@@ -424,6 +511,7 @@ for u in users:
         devs["device-1"] = {
             "private_key": k_priv,
             "public_key": k_pub,
+            "preshared_key": base64.b64encode(secrets.token_bytes(32)).decode(),
             "ip": allocate_awg_ip(users)
         }
     if "device-2" not in devs:
@@ -431,8 +519,12 @@ for u in users:
         devs["device-2"] = {
             "private_key": k_priv2,
             "public_key": k_pub2,
+            "preshared_key": base64.b64encode(secrets.token_bytes(32)).decode(),
             "ip": allocate_awg_ip(users)
         }
+    for d in devs.values():
+        if isinstance(d, dict) and not d.get("preshared_key"):
+            d["preshared_key"] = base64.b64encode(secrets.token_bytes(32)).decode()
     u["awg"] = devs["device-1"]
 
 tg_secret = ""
@@ -445,23 +537,27 @@ if manifest_file and os.path.exists(manifest_file):
         pass
 
 if not tg_secret:
-    dom_hex = "www.cloudflare.com".encode("utf-8").hex()
+    dom_hex = "gateway.icloud.com".encode("utf-8").hex()
     tg_secret = f"ee{secrets.token_hex(16)}{dom_hex}"
 
 awg_priv1, awg_pub1 = gen_curve25519()
 awg_ip1 = allocate_awg_ip(users)
+awg_psk1 = base64.b64encode(secrets.token_bytes(32)).decode()
 dev1 = {
     "private_key": awg_priv1,
     "public_key": awg_pub1,
+    "preshared_key": awg_psk1,
     "ip": awg_ip1
 }
 
 temp_user = {"devices": {"device-1": dev1}}
 awg_priv2, awg_pub2 = gen_curve25519()
 awg_ip2 = allocate_awg_ip(users + [temp_user])
+awg_psk2 = base64.b64encode(secrets.token_bytes(32)).decode()
 dev2 = {
     "private_key": awg_priv2,
     "public_key": awg_pub2,
+    "preshared_key": awg_psk2,
     "ip": awg_ip2
 }
 
@@ -478,8 +574,14 @@ new_user = {
         "device-2": dev2
     },
     "status": "active",
+    "tier": tier,
     "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 }
+
+if nodes_arg:
+    new_user["allowed_nodes"] = [x.strip() for x in nodes_arg.split(",") if x.strip()]
+elif tier in ("test", "tester", "all") or username in ("tester", "test", "beta"):
+    new_user["allowed_nodes"] = ["*"]
 
 users.append(new_user)
 data["users"] = users
@@ -489,7 +591,7 @@ with open(tmp_users, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2, ensure_ascii=False)
 os.replace(tmp_users, users_file)
 print(new_user["uuid"])
-' "$users_file" "$username" "$MANIFEST_FILE" 2>&1)
+' "$users_file" "$username" "$MANIFEST_FILE" "$tier" "$nodes_arg" 2>&1)
     local py_exit=$?
     set -e
 
@@ -533,14 +635,15 @@ if not users:
     print("No users found.")
     sys.exit(0)
 
-print(f"NAME                 STATUS     CREATED AT             UUID")
-print("-" * 86)
+print(f"NAME                 STATUS     TIER       CREATED AT             UUID")
+print("-" * 97)
 for u in users:
     n = u.get("name", "")
     s = u.get("status", "")
+    t = u.get("tier", "prod")
     c = u.get("created_at", "")
     uid = u.get("uuid", "")
-    print(f"{n:<20} {s:<10} {c:<22} {uid}")
+    print(f"{n:<20} {s:<10} {t:<10} {c:<22} {uid}")
 ' "$users_file"
 }
 
@@ -653,19 +756,53 @@ if not server_ip:
 uuid = user.get("uuid", "")
 password = user.get("password", "")
 
-tg_secret = user.get("tg_secret", "")
+tg_secret = mtproto_secret or user.get("tg_secret", "")
 if not tg_secret or not tg_secret.startswith("ee"):
-    tg_secret = mtproto_secret
-if not tg_secret:
-    dom_hex = "www.cloudflare.com".encode("utf-8").hex()
+    dom_hex = (reality_sni or "gateway.icloud.com").encode("utf-8").hex()
     tg_secret = f"ee000102030405060708090a0b0c0d0e0f{dom_hex}"
 
-vless_uri = f"vless://{uuid}@{server_ip}:{reality_port}?security=reality&flow=xtls-rprx-vision&pbk={reality_pbk}&sni={reality_sni}&sid={reality_sid}&fp=chrome#{username}-Reality"
+vless_uri = f"vless://{uuid}@{server_ip}:{reality_port}?type=tcp&security=reality&encryption=none&pbk={reality_pbk}&fp=chrome&sni={reality_sni}&sid={reality_sid}&spx=%2F&flow=xtls-rprx-vision&headerType=none&packetEncoding=xudp#{username}-Reality"
 if hy2_pin:
     hy2_uri = f"hysteria2://{password}@{server_ip}:{hy2_port}/?sni={reality_sni}&obfs=salamander&obfs-password={hy2_obfs}&pinSHA256={hy2_pin}&pinnedPeerCertSha256={hy2_pin}#{username}-Hy2"
 else:
     hy2_uri = f"hysteria2://{password}@{server_ip}:{hy2_port}/?sni={reality_sni}&obfs=salamander&obfs-password={hy2_obfs}&insecure=1#{username}-Hy2"
-tg_uri = f"tg://proxy?server={server_ip}&port={mtproto_port}&secret={tg_secret}#{username}"
+tg_uri = f"tg://proxy?server={server_ip}&port={mtproto_port}&secret={tg_secret}"
+
+# Fleet MTProto proxies if nodes.json exists
+vpn_dir = os.path.dirname(manifest_file)
+nodes_file = os.path.join(vpn_dir, "nodes.json")
+fleet_tg_proxies = []
+if os.path.exists(nodes_file):
+    try:
+        with open(nodes_file, "r", encoding="utf-8") as nf:
+            for idx, fn in enumerate(json.load(nf).get("nodes", [])):
+                fn_name = fn.get("name", f"Node-{idx+1}")
+                fn_host = fn.get("ip") or fn.get("server") or fn.get("domain") or fn.get("ipv4")
+                if not fn_host:
+                    continue
+                fn_mtp = fn.get("protocols", {}).get("mtproto", {})
+                if not fn_mtp or not fn_mtp.get("enabled", True):
+                    continue
+                fn_port = str(fn_mtp.get("port", 8443))
+                fn_sec = fn_mtp.get("secret", "") or user.get("tg_secret", "")
+                if not fn_sec or not fn_sec.startswith("ee"):
+                    fn_dom = fn_mtp.get("domain") or reality_sni or "gateway.icloud.com"
+                    fn_sec = f"ee000102030405060708090a0b0c0d0e0f{fn_dom.encode('utf-8').hex()}"
+                fn_uri = f"tg://proxy?server={fn_host}&port={fn_port}&secret={fn_sec}"
+                fleet_tg_proxies.append({"name": fn_name, "host": fn_host, "port": fn_port, "uri": fn_uri})
+    except Exception:
+        pass
+
+local_mtp_enabled = True
+if os.path.exists(manifest_file):
+    try:
+        with open(manifest_file, "r", encoding="utf-8") as mf:
+            local_mtp_enabled = json.load(mf).get("protocols", {}).get("mtproto", {}).get("enabled", True)
+    except Exception:
+        pass
+
+if not fleet_tg_proxies and local_mtp_enabled:
+    fleet_tg_proxies = [{"name": "Default", "host": server_ip, "port": mtproto_port, "uri": tg_uri}]
 
 sub_token = user.get("sub_token", "")
 domain = ""
@@ -795,45 +932,93 @@ else:
 if awg_proto and user_awg and user_awg.get("private_key"):
     awg_port = str(awg_proto.get("port", "48291"))
     awg_pub = awg_proto.get("public_key", "")
+    hpk = awg_proto.get("header_protection_key", "")
+    node_psk = awg_proto.get("preshared_key", "")
+    client_psk = user_awg.get("preshared_key") or node_psk
     jc = awg_proto.get("jc", 5)
-    jmin = awg_proto.get("jmin", 40)
-    jmax = awg_proto.get("jmax", 70)
-    s1 = awg_proto.get("s1", 35)
-    s2 = awg_proto.get("s2", 55)
-    h1 = awg_proto.get("h1", 123456)
-    h2 = awg_proto.get("h2", 234567)
-    h3 = awg_proto.get("h3", 345678)
-    h4 = awg_proto.get("h4", 456789)
+    jmin = awg_proto.get("jmin", 10)
+    jmax = awg_proto.get("jmax", 50)
+    s1 = awg_proto.get("s1", 15)
+    s2 = awg_proto.get("s2", 15)
+    s3 = awg_proto.get("s3", 15)
+    s4 = awg_proto.get("s4", 15)
+    h1 = awg_proto.get("h1", 1)
+    h2 = awg_proto.get("h2", 2)
+    h3 = awg_proto.get("h3", 3)
+    h4 = awg_proto.get("h4", 4)
+    rekey_after = awg_proto.get("rekey_after_time", "100-120")
+    rekey_timeout = awg_proto.get("rekey_timeout", "3-7")
+    reject_after = awg_proto.get("reject_after_time", "150-180")
+    keepalive_timeout = awg_proto.get("keepalive_timeout", "5-15")
+    max_handshakes = awg_proto.get("max_handshake_attempts", "15-20")
+    random_trailers = awg_proto.get("random_trailers", True)
+    disable_cookies = awg_proto.get("disable_cookies", True)
+    i1 = awg_proto.get("i1", "")
     client_priv = user_awg.get("private_key", "")
     client_ip = user_awg.get("ip", "10.8.0.2/32")
-    awg_conf = f"""[Interface]
-PrivateKey = {client_priv}
-Address = {client_ip}
-DNS = 1.1.1.1, 77.88.8.8
-Jc = {jc}
-Jmin = {jmin}
-Jmax = {jmax}
-S1 = {s1}
-S2 = {s2}
-H1 = {h1}
-H2 = {h2}
-H3 = {h3}
-H4 = {h4}
 
-[Peer]
-PublicKey = {awg_pub}
-Endpoint = {server_ip}:{awg_port}
-AllowedIPs = 0.0.0.0/0, ::/0
-PersistentKeepalive = 25"""
+    awg_lines = [
+        "[Interface]",
+        f"PrivateKey = {client_priv}",
+        f"Address = {client_ip}",
+        "DNS = 1.1.1.1, 77.88.8.8",
+    ]
+    if hpk:
+        awg_lines.append(f"HeaderProtectionKey = {hpk}")
+    awg_lines.extend([
+        f"Jc = {jc}",
+        f"Jmin = {jmin}",
+        f"Jmax = {jmax}",
+        f"S1 = {s1}",
+        f"S2 = {s2}",
+        f"S3 = {s3}",
+        f"S4 = {s4}",
+        f"H1 = {h1}",
+        f"H2 = {h2}",
+        f"H3 = {h3}",
+        f"H4 = {h4}",
+    ])
+    if rekey_after:
+        awg_lines.append(f"RekeyAfterTime = {rekey_after}")
+    if rekey_timeout:
+        awg_lines.append(f"RekeyTimeout = {rekey_timeout}")
+    if reject_after:
+        awg_lines.append(f"RejectAfterTime = {reject_after}")
+    if keepalive_timeout:
+        awg_lines.append(f"KeepaliveTimeout = {keepalive_timeout}")
+    if max_handshakes:
+        awg_lines.append(f"MaxHandshakeAttempts = {max_handshakes}")
+    if random_trailers:
+        awg_lines.append("RandomTrailers = on")
+    if disable_cookies:
+        awg_lines.append("DisableCookies = on")
+    if i1:
+        awg_lines.append(f"I1 = {i1}")
+    awg_lines.extend([
+        "",
+        "[Peer]",
+        f"PublicKey = {awg_pub}",
+    ])
+    if client_psk:
+        awg_lines.append(f"PresharedKey = {client_psk}")
+    awg_lines.extend([
+        f"Endpoint = {server_ip}:{awg_port}",
+        "AllowedIPs = 0.0.0.0/0, ::/0",
+        "PersistentKeepalive = 25"
+    ])
+    awg_conf = "\n".join(awg_lines)
 
 out = {
     "name": username,
     "status": user.get("status", "active"),
+    "tier": user.get("tier", "prod"),
+    "allowed_nodes": user.get("allowed_nodes", ["* (default)"]),
     "uuid": uuid,
     "vless_uri": vless_uri,
     "hy2_uri": hy2_uri,
     "tuic_uri": tuic_uri,
     "tg_uri": tg_uri,
+    "tg_proxies": fleet_tg_proxies,
     "sub_url": sub_url,
     "awg_conf": awg_conf,
     "selected_device": selected_device,
@@ -849,13 +1034,16 @@ print(json.dumps(out))
         return 1
     fi
 
-    local vless_uri hy2_uri tuic_uri tg_uri user_status user_uuid sub_url awg_conf selected_device devices_summary
+    local vless_uri hy2_uri tuic_uri tg_uri tg_proxies_json user_status user_uuid sub_url awg_conf selected_device devices_summary user_tier user_nodes
     vless_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['vless_uri'])")
     hy2_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['hy2_uri'])")
     tuic_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('tuic_uri', ''))")
     tg_uri=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['tg_uri'])")
+    tg_proxies_json=$(echo "$py_output" | run_python -c "import json, sys; print(json.dumps(json.load(sys.stdin).get('tg_proxies', [])))")
     sub_url=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('sub_url', ''))")
     user_status=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['status'])")
+    user_tier=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('tier', 'prod'))")
+    user_nodes=$(echo "$py_output" | run_python -c "import json, sys; n = json.load(sys.stdin).get('allowed_nodes', ['* (default)']); print(', '.join(n) if isinstance(n, list) else str(n))")
     user_uuid=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin)['uuid'])")
     awg_conf=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('awg_conf', ''))")
     selected_device=$(echo "$py_output" | run_python -c "import json, sys; print(json.load(sys.stdin).get('selected_device', 'device-1'))")
@@ -863,6 +1051,8 @@ print(json.dumps(out))
 
     echo "=========================================================="
     echo "User:   $username ($user_status)"
+    echo "Tier:   $user_tier"
+    echo "Nodes:  $user_nodes"
     echo "UUID:   $user_uuid"
     echo "=========================================================="
     echo ""
@@ -870,6 +1060,9 @@ print(json.dumps(out))
     if [[ -n "$sub_url" ]]; then
         echo "--- Subscription URL ---"
         echo "$sub_url"
+        echo ""
+        echo "--- Telegram Proxy Portal ---"
+        echo "${sub_url}?format=tg"
         echo ""
     fi
 
@@ -906,12 +1099,22 @@ print(json.dumps(out))
             render_qr "$tuic_uri"
             echo ""
         fi
-        echo "--- Telegram MTProto ---"
-        echo "$tg_uri"
-        echo ""
-        echo "--- Telegram MTProto QR Code ---"
-        render_qr "$tg_uri"
-        echo ""
+        if [[ -n "$tg_proxies_json" && "$tg_proxies_json" != "[]" ]]; then
+            echo "--- Telegram MTProto ---"
+            run_python -c "
+import json, sys
+proxies = json.loads(sys.argv[1])
+for p in proxies:
+    lbl = f\"[{p.get('name')}] ({p.get('host')}:{p.get('port')})\" if len(proxies) > 1 else \"\"
+    if lbl:
+        print(lbl)
+    print(p.get('uri'))
+    print()
+" "$tg_proxies_json"
+            echo "--- Telegram MTProto QR Code ---"
+            render_qr "$tg_uri"
+            echo ""
+        fi
         if [[ -n "$awg_conf" ]]; then
             echo "--- AmneziaWG (.conf) [$selected_device] ---"
             echo "$awg_conf"
@@ -932,15 +1135,166 @@ print(json.dumps(out))
             echo "$tuic_uri"
             echo ""
         fi
-        echo "--- Telegram MTProto ---"
-        echo "$tg_uri"
-        echo ""
+        if [[ -n "$tg_proxies_json" && "$tg_proxies_json" != "[]" ]]; then
+            echo "--- Telegram MTProto ---"
+            run_python -c "
+import json, sys
+proxies = json.loads(sys.argv[1])
+for p in proxies:
+    lbl = f\"[{p.get('name')}] ({p.get('host')}:{p.get('port')})\" if len(proxies) > 1 else \"\"
+    if lbl:
+        print(lbl)
+    print(p.get('uri'))
+    print()
+" "$tg_proxies_json"
+        fi
         if [[ -n "$awg_conf" ]]; then
             echo "--- AmneziaWG (.conf) [$selected_device] ---"
             echo "$awg_conf"
             echo ""
         fi
         echo "(Tip: Run 'vpn user show $username --device <name> --qr' to display terminal QR codes)"
+    fi
+    echo "=========================================================="
+}
+
+cmd_user_tg() {
+    local username="${1:-}"
+    local qr_flag="${2:-}"
+
+    if [[ -z "$username" ]]; then
+        echo "Error: Username is required." >&2
+        echo "Usage: vpn user tg <user> [--qr]" >&2
+        return 1
+    fi
+
+    local users_file="${VPN_DIR}/users.json"
+    if [[ ! -f "$users_file" ]]; then
+        echo "Error: User '$username' not found." >&2
+        return 1
+    fi
+
+    local py_res
+    py_res=$(run_python -c '
+import json, sys, os
+users_file = sys.argv[1]
+manifest_file = sys.argv[2]
+username = sys.argv[3]
+
+with open(users_file, "r") as uf:
+    users = json.load(uf).get("users", [])
+user = next((u for u in users if u.get("name") == username), None)
+if not user:
+    sys.exit(1)
+
+token = user.get("sub_token", "")
+domain = ""
+server_ip = "127.0.0.1"
+if os.path.exists(manifest_file):
+    try:
+        with open(manifest_file, "r") as mf:
+            m = json.load(mf)
+            domain = m.get("server", {}).get("domain", "")
+            server_ip = m.get("server", {}).get("ipv4", "127.0.0.1")
+    except Exception:
+        pass
+sub_host = domain if domain else server_ip
+
+nodes_file = os.path.join(os.path.dirname(manifest_file), "nodes.json")
+proxies = []
+if os.path.exists(nodes_file):
+    try:
+        with open(nodes_file, "r") as nf:
+            for idx, fn in enumerate(json.load(nf).get("nodes", [])):
+                fn_name = fn.get("name", f"Node-{idx+1}")
+                fn_host = fn.get("ip") or fn.get("server") or fn.get("domain") or fn.get("ipv4")
+                if not fn_host:
+                    continue
+                fn_mtp = fn.get("protocols", {}).get("mtproto", {})
+                if not fn_mtp or not fn_mtp.get("enabled", True):
+                    continue
+                fn_port = str(fn_mtp.get("port", 8443))
+                fn_sec = fn_mtp.get("secret", "") or user.get("tg_secret", "")
+                if not fn_sec or not fn_sec.startswith("ee"):
+                    fn_dom = fn_mtp.get("domain") or "gateway.icloud.com"
+                    fn_sec = f"ee000102030405060708090a0b0c0d0e0f{fn_dom.encode().hex()}"
+                proxies.append({
+                    "name": fn_name,
+                    "host": fn_host,
+                    "port": fn_port,
+                    "uri": f"tg://proxy?server={fn_host}&port={fn_port}&secret={fn_sec}",
+                    "tme": f"https://t.me/proxy?server={fn_host}&port={fn_port}&secret={fn_sec}"
+                })
+    except Exception:
+        pass
+
+if not proxies:
+    sec = user.get("tg_secret", "") or f"ee000102030405060708090a0b0c0d0e0f{'gateway.icloud.com'.encode().hex()}"
+    proxies.append({
+        "name": "Default",
+        "host": server_ip,
+        "port": "8443",
+        "uri": f"tg://proxy?server={server_ip}&port=8443&secret={sec}",
+        "tme": f"https://t.me/proxy?server={server_ip}&port=8443&secret={sec}"
+    })
+
+portal_url = f"https://{sub_host}/sub/{token}?format=tg" if token else ""
+
+print(json.dumps({
+    "user": username,
+    "portal_url": portal_url,
+    "proxies": proxies
+}))
+' "$users_file" "$MANIFEST_FILE" "$username" 2>/dev/null)
+
+    if [[ $? -ne 0 || -z "$py_res" ]]; then
+        echo "Error: User '$username' not found." >&2
+        return 1
+    fi
+
+    local portal_url
+    portal_url=$(echo "$py_res" | run_python -c "import json, sys; print(json.load(sys.stdin).get('portal_url', ''))")
+
+    echo "=========================================================="
+    echo "Telegram MTProto Proxies • $username"
+    echo "=========================================================="
+    if [[ -n "$portal_url" ]]; then
+        echo ""
+        echo "🌐 Telegram Web Portal (Cards + Inline QR Codes):"
+        echo "$portal_url"
+        if [[ "$qr_flag" == "--qr" ]]; then
+            echo ""
+            render_qr "$portal_url"
+        fi
+    fi
+    echo ""
+    echo "--- Proxy Links List ---"
+    echo "$py_res" | run_python -c '
+import json, sys
+data = json.load(sys.stdin)
+for p in data.get("proxies", []):
+    name = p.get("name")
+    host = p.get("host")
+    port = p.get("port")
+    uri = p.get("uri")
+    tme = p.get("tme")
+    print(f"[{name}] ({host}:{port})")
+    print(f"  tg:// : {uri}")
+    print(f"  t.me  : {tme}")
+    print()
+'
+    if [[ "$qr_flag" == "--qr" ]]; then
+        echo "--- Terminal QR Codes ---"
+        local count
+        count=$(echo "$py_res" | run_python -c "import json, sys; print(len(json.load(sys.stdin).get('proxies', [])))")
+        for (( i=0; i<count; i++ )); do
+            local p_name p_uri
+            p_name=$(echo "$py_res" | run_python -c "import json, sys; print(json.load(sys.stdin)['proxies'][$i]['name'])")
+            p_uri=$(echo "$py_res" | run_python -c "import json, sys; print(json.load(sys.stdin)['proxies'][$i]['uri'])")
+            echo "--- QR: $p_name ---"
+            render_qr "$p_uri"
+            echo ""
+        done
     fi
     echo "=========================================================="
 }
@@ -1057,10 +1411,12 @@ def allocate_awg_ip_local(users_list, subnet_prefix="10.8"):
 
 priv, pub = gen_curve25519_local()
 ip = allocate_awg_ip_local(users)
+psk = base64.b64encode(secrets.token_bytes(32)).decode()
 
 devices[devicename] = {
     "private_key": priv,
     "public_key": pub,
+    "preshared_key": psk,
     "ip": ip
 }
 
@@ -1596,6 +1952,78 @@ print("ok")
     echo "User '$username' deleted successfully."
 }
 
+cmd_user_nodes() {
+    local username="${1:-}"
+    local nodes_arg="${2:-}"
+    if [[ -z "$username" ]]; then
+        echo "Error: Username is required." >&2
+        echo "Usage: vpn user nodes <name> [node1,node2|*]" >&2
+        return 1
+    fi
+
+    local users_file="${VPN_DIR}/users.json"
+    if [[ ! -f "$users_file" ]]; then
+        echo "Error: Users file not found." >&2
+        return 1
+    fi
+
+    set +e
+    local py_res
+    py_res=$(run_python -c '
+import json, sys, os
+
+users_file = sys.argv[1]
+username = sys.argv[2]
+nodes_arg = sys.argv[3] if len(sys.argv) > 3 else None
+
+try:
+    with open(users_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except Exception as e:
+    sys.exit(f"Error reading users.json: {e}")
+
+users = data.get("users", [])
+target = None
+for u in users:
+    if u.get("name") == username:
+        target = u
+        break
+
+if not target:
+    sys.exit(f"Error: User \"{username}\" not found.")
+
+if nodes_arg is None or nodes_arg == "":
+    allowed = target.get("allowed_nodes", ["* (default)"])
+    tier_val = target.get("tier", "prod")
+    print(f"User:  {username}")
+    print(f"Tier:  {tier_val}")
+    print(f"Nodes: {json.dumps(allowed)}")
+else:
+    if nodes_arg == "*":
+        target["allowed_nodes"] = ["*"]
+    else:
+        target["allowed_nodes"] = [x.strip() for x in nodes_arg.split(",") if x.strip()]
+    tmp_file = users_file + ".tmp." + str(os.getpid())
+    with open(tmp_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp_file, users_file)
+    res_json = json.dumps(target["allowed_nodes"])
+    print(f"Updated allowed_nodes for user \"{username}\": {res_json}")
+' "$users_file" "$username" "$nodes_arg" 2>&1)
+    local py_exit=$?
+    set -e
+
+    if [[ $py_exit -ne 0 ]]; then
+        echo "$py_res" >&2
+        return 1
+    fi
+
+    echo "$py_res"
+    if [[ -n "$nodes_arg" ]]; then
+        trigger_sync
+    fi
+}
+
 cmd_user() {
     local action="${1:-}"
     shift || true
@@ -1609,6 +2037,9 @@ cmd_user() {
             ;;
         show)
             cmd_user_show "$@"
+            ;;
+        nodes)
+            cmd_user_nodes "$@"
             ;;
         suspend)
             cmd_user_suspend "$@"
@@ -1625,9 +2056,19 @@ cmd_user() {
         device)
             cmd_user_device "$@"
             ;;
+        sync)
+            trigger_sync
+            echo "Users synchronized locally and across fleet nodes."
+            ;;
+        tg|telegram)
+            cmd_user_tg "$@"
+            ;;
+        clients)
+            cmd_clients "$@"
+            ;;
         *)
             echo "Unknown user action: $action" >&2
-            echo "Usage: vpn user [add|list|show|suspend|enable|kick|delete|device]" >&2
+            echo "Usage: vpn user [add|list|show|nodes|sync|tg|clients|suspend|enable|kick|delete|device]" >&2
             return 1
             ;;
     esac
@@ -1808,6 +2249,43 @@ cmd_system_harden() {
     echo "[✓] Host system hardening completed."
 }
 
+cmd_image_check() {
+    local img_script=""
+    if [[ -f "${VPN_DIR}/scripts/image-check.py" ]]; then
+        img_script="${VPN_DIR}/scripts/image-check.py"
+    elif [[ -f "${REPO_ROOT}/scripts/image-check.py" ]]; then
+        img_script="${REPO_ROOT}/scripts/image-check.py"
+    fi
+
+    if [[ -z "$img_script" ]]; then
+        echo "Error: image-check.py not found in ${VPN_DIR}/scripts or ${REPO_ROOT}/scripts" >&2
+        return 1
+    fi
+
+    run_python "$img_script" --vpn-dir "$VPN_DIR" "$@"
+}
+
+cmd_image() {
+    local subcmd="${1:-check}"
+    if [[ "$subcmd" =~ ^- ]]; then
+        cmd_image_check "$@"
+        return $?
+    fi
+    shift || true
+
+    case "$subcmd" in
+        check|list|status|"")
+            cmd_image_check "$@"
+            ;;
+        fleet)
+            cmd_image_check --fleet "$@"
+            ;;
+        *)
+            cmd_image_check "$subcmd" "$@"
+            ;;
+    esac
+}
+
 cmd_system() {
     local action="${1:-}"
     shift || true
@@ -1825,9 +2303,12 @@ cmd_system() {
         harden)
             cmd_system_harden "$@"
             ;;
+        check-updates|images|check-images)
+            cmd_image_check "$@"
+            ;;
         *)
             echo "Error: Unknown system action '$action'." >&2
-            echo "Usage: vpn system {enable-sub|disable-sub|status|harden}" >&2
+            echo "Usage: vpn system {enable-sub|disable-sub|status|harden|check-updates}" >&2
             return 1
             ;;
     esac
@@ -2174,11 +2655,352 @@ cmd_node() {
         remove|rm|del)
             run_python "$fm_script" --vpn-dir "$VPN_DIR" remove "$@"
             ;;
+        sync-users|sync)
+            run_python "$fm_script" --vpn-dir "$VPN_DIR" sync-users "$@"
+            ;;
         test|check|probe)
             cmd_probe "$@"
             ;;
+        images|check-images)
+            cmd_image_check --fleet "$@"
+            ;;
+        clients)
+            cmd_clients "$@"
+            ;;
+        verify)
+            run_python "$fm_script" --vpn-dir "$VPN_DIR" verify "$@"
+            ;;
         *)
-            echo "Usage: vpn node <list|add|remove|test> [args]" >&2
+            echo "Usage: vpn node <list|add|remove|sync-users|clients|test|check-images|verify> [args]" >&2
+            return 1
+            ;;
+    esac
+}
+
+cmd_clients() {
+    local fm_script=""
+    if [[ -f "${VPN_DIR}/scripts/fleet-manager.py" ]]; then
+        fm_script="${VPN_DIR}/scripts/fleet-manager.py"
+    elif [[ -f "${REPO_ROOT}/scripts/fleet-manager.py" ]]; then
+        fm_script="${REPO_ROOT}/scripts/fleet-manager.py"
+    fi
+
+    if [[ -z "$fm_script" ]]; then
+        echo "Error: fleet-manager.py not found in ${VPN_DIR}/scripts or ${REPO_ROOT}/scripts" >&2
+        return 1
+    fi
+
+    run_python "$fm_script" --vpn-dir "$VPN_DIR" clients "$@"
+}
+
+cmd_adguard() {
+    local action="${1:-show}"
+    shift || true
+
+    local manifest_file="$VPN_DIR/manifest.json"
+    if [[ ! -f "$manifest_file" ]]; then
+        echo "Error: manifest.json not found." >&2
+        return 1
+    fi
+
+    local adg_en
+    adg_en=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('adguard', {}).get('enabled') else 'false')" 2>/dev/null || echo "false")
+
+    case "$action" in
+        show|info|url|"")
+            echo "=========================================================="
+            echo "             AdGuard Home & DoH Management                "
+            echo "=========================================================="
+            if [[ "$adg_en" != "true" ]]; then
+                echo "Status:      Disabled (run: install.sh --enable-adguard)"
+                echo "=========================================================="
+                return 0
+            fi
+            local web_url tunnel_url doh_url user pwd
+            web_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('web_url', 'http://127.0.0.1:3000'))")
+            tunnel_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('tunnel_url', 'http://10.8.0.1:3000'))")
+            doh_url=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('doh_url', ''))")
+            user=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('username', 'admin'))")
+            pwd=$(run_python -c "import json; m=json.load(open('$manifest_file')); print(m.get('adguard', {}).get('password', ''))")
+            local is_filt
+            is_filt=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('adguard', {}).get('filtering', True) else 'false')" 2>/dev/null || echo "true")
+            local filt_str="Enabled (ad & malware blocking)"
+            if [[ "$is_filt" == "false" ]]; then
+                filt_str="Disabled (pure DoH / DNS mode)"
+            fi
+
+            echo "Status:          Enabled"
+            echo "Filtering:       $filt_str"
+            echo "Web UI (local):  $web_url"
+            echo "Web UI (tunnel): $tunnel_url"
+            echo "DoH URL:         $doh_url"
+            echo "Username:        $user"
+            echo "Password:        $pwd"
+            echo "=========================================================="
+            ;;
+        filtering)
+            local filt_cmd="${1:-status}"
+            local adg_conf="$VPN_DIR/adguard/conf/AdGuardHome.yaml"
+            case "$filt_cmd" in
+                off|disable)
+                    echo "[+] Disabling AdGuard Home filtering (pure DoH/DNS mode)..."
+                    if [[ -f "$adg_conf" ]]; then
+                        run_python -c "
+with open('$adg_conf', 'r', encoding='utf-8') as f:
+    c = f.read()
+c = c.replace('protection_enabled: true', 'protection_enabled: false')
+with open('$adg_conf', 'w', encoding='utf-8') as f:
+    f.write(c)
+"
+                    fi
+                    run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('adguard', {})['filtering'] = False
+m.setdefault('dns', {})['filtering'] = False
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+                    cd "$VPN_DIR" && docker compose restart adguardhome 2>/dev/null || true
+                    echo "[✓] AdGuard Home filtering disabled. Running in pure DoH / DNS mode."
+                    ;;
+                on|enable)
+                    echo "[+] Enabling AdGuard Home filtering (blocking ads & malware)..."
+                    if [[ -f "$adg_conf" ]]; then
+                        run_python -c "
+with open('$adg_conf', 'r', encoding='utf-8') as f:
+    c = f.read()
+c = c.replace('protection_enabled: false', 'protection_enabled: true')
+with open('$adg_conf', 'w', encoding='utf-8') as f:
+    f.write(c)
+"
+                    fi
+                    run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('adguard', {})['filtering'] = True
+m.setdefault('dns', {})['filtering'] = True
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+                    cd "$VPN_DIR" && docker compose restart adguardhome 2>/dev/null || true
+                    echo "[✓] AdGuard Home filtering enabled (ad & tracker blocking active)."
+                    ;;
+                status|"")
+                    local cur_filt
+                    cur_filt=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('adguard', {}).get('filtering', True) else 'false')" 2>/dev/null || echo "true")
+                    if [[ "$cur_filt" == "true" ]]; then
+                        echo "AdGuard Home Filtering: Enabled (Blocking active)"
+                    else
+                        echo "AdGuard Home Filtering: Disabled (Pure DoH / DNS mode)"
+                    fi
+                    ;;
+                *)
+                    echo "Usage: vpn adguard filtering [on|off|status]" >&2
+                    return 1
+                    ;;
+            esac
+            ;;
+        restart)
+            echo "[+] Restarting AdGuard Home container..."
+            cd "$VPN_DIR" && docker compose restart adguardhome 2>/dev/null || true
+            echo "[✓] AdGuard Home container restarted."
+            ;;
+        status)
+            if command -v docker >/dev/null 2>&1; then
+                docker ps --filter "name=adguardhome" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+            fi
+            ;;
+        *)
+            echo "Usage: vpn adguard [show|filtering <on|off>|status|restart]" >&2
+            return 1
+            ;;
+    esac
+}
+
+cmd_smartdns() {
+    local action="${1:-status}"
+    shift || true
+    local validator_script="${VPN_DIR}/scripts/smartdns-validator.py"
+    if [[ ! -f "$validator_script" ]]; then
+        validator_script="${REPO_ROOT}/scripts/smartdns-validator.py"
+    fi
+    if [[ ! -f "$validator_script" ]]; then
+        echo "Error: smartdns-validator.py not found in ${VPN_DIR}/scripts or ${REPO_ROOT}/scripts" >&2
+        return 1
+    fi
+
+    case "$action" in
+        status)
+            echo "=========================================================="
+            echo "              VPN Installer - SmartDNS Status             "
+            echo "=========================================================="
+            if command -v systemctl >/dev/null 2>&1; then
+                local svc_state timer_state
+                svc_state="$(systemctl is-active vpn-smartdns.service 2>/dev/null || echo inactive)"
+                timer_state="$(systemctl is-active vpn-smartdns-validator.timer 2>/dev/null || echo inactive)"
+                echo "Service (vpn-smartdns.service):          $svc_state"
+                echo "Timer   (vpn-smartdns-validator.timer):  $timer_state"
+            fi
+            run_python -c "
+import json, os, sys
+from pathlib import Path
+vpn_dir = Path(os.environ.get('VPN_DIR', sys.argv[1]))
+state_file = vpn_dir / 'smartdns-state.json'
+if not state_file.is_file():
+    print('State: not initialized yet (run: vpn smartdns check)')
+    sys.exit(0)
+data = json.loads(state_file.read_text(encoding='utf-8'))
+print(f\"Updated: {data.get('updated_at', 'unknown')}\")
+print('\nProviders:')
+for pid, p in (data.get('providers') or {}).items():
+    mark = 'OK' if p.get('healthy') else 'FAIL'
+    ips = ','.join(p.get('resolved_ips') or []) or p.get('last_error') or 'none'
+    print(f\"  - {pid:<18} [{mark}] {p.get('latency_ms', '-')}ms -> {ips}\")
+print('\nCategories:')
+for slug, c in (data.get('categories') or {}).items():
+    print(f\"  - {slug:<14} status={c.get('status')} ip={c.get('active_ip')} country={c.get('detected_country')} lat={c.get('latency_ms')}ms\")
+cand_file = vpn_dir / 'smartdns-candidates.json'
+if cand_file.is_file():
+    cdata = json.loads(cand_file.read_text(encoding='utf-8'))
+    counts = {'pending': 0, 'promoted': 0, 'quarantine': 0, 'rejected': 0, 'pruned': 0}
+    for c in (cdata.get('candidates') or {}).values():
+        st = c.get('stage', 'quarantine')
+        counts[st] = counts.get(st, 0) + 1
+    watches = cdata.get('watch_urls') or []
+    pending_urls = cdata.get('pending_crawl_urls') or []
+    unparsed = cdata.get('unparsed_urls') or []
+    print(f\"\nInbox Candidates: pending={counts['pending']} pending_urls={len(pending_urls)} promoted={counts['promoted']} quarantine={counts['quarantine']} rejected={counts['rejected']} pruned={counts['pruned']} watch_urls={len(watches)}\")
+    if unparsed:
+        print(f'Unparsed URLs ({len(unparsed)}):')
+        for u in unparsed:
+            print(f\"  ! {u.get('url')} ({u.get('reason')})\")
+" "$VPN_DIR"
+            ;;
+        check)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --check "$@"
+            ;;
+        sync)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --sync "$@"
+            ;;
+        import)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --import "$@"
+            ;;
+        process)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --process-batch "$@"
+            ;;
+        inbox-url)
+            run_python -c "
+import os, sys
+from pathlib import Path
+vpn_dir = Path(os.environ.get('VPN_DIR', sys.argv[1]))
+scripts_dir = str(Path(sys.argv[2]))
+if scripts_dir not in sys.path:
+    sys.path.insert(0, scripts_dir)
+from vpn_core.smartdns_inbox import ensure_inbox_auth_token
+from vpn_core.smartdns_store import load_json_safe
+tok = ensure_inbox_auth_token(vpn_dir)
+manifest = load_json_safe(vpn_dir / 'manifest.json')
+host = (manifest.get('server') or {}).get('domain') or (manifest.get('server') or {}).get('ipv4') or 'zzz.littfed.ru'
+print(f'https://{host}/sub/smartdns-inbox/{tok}')
+" "$VPN_DIR" "$(dirname "$validator_script")"
+            ;;
+        inbox-clear-url)
+            local target_url="${1:-}"
+            if [[ -z "$target_url" ]]; then
+                echo "Usage: vpn smartdns inbox-clear-url <url>" >&2
+                return 1
+            fi
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --clear-unparsed "$target_url"
+            ;;
+        *)
+            echo "Usage: vpn smartdns [status|check|sync|import|process|inbox-url|inbox-clear-url]" >&2
+            return 1
+            ;;
+    esac
+}
+
+cmd_torrent() {
+    local action="${1:-status}"
+    local manifest_file="$VPN_DIR/manifest.json"
+    local config_file="$VPN_DIR/config.json"
+
+    case "$action" in
+        allow|on|enable)
+            echo "[+] Permitting BitTorrent traffic (routed strictly via native direct egress)..."
+            if [[ -f "$manifest_file" ]]; then
+                run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('security', {})['block_torrents'] = False
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+            fi
+            if [[ -f "$config_file" ]]; then
+                run_python -c "
+import json
+with open('$config_file', 'r', encoding='utf-8') as f:
+    c = json.load(f)
+for r in c.get('route', {}).get('rules', []):
+    if r.get('protocol') == 'bittorrent':
+        r['outbound'] = 'direct'
+with open('$config_file', 'w', encoding='utf-8') as f:
+    json.dump(c, f, indent=2)
+"
+            fi
+            if command -v docker >/dev/null 2>&1 && docker ps 2>/dev/null | grep -q "sing-box"; then
+                docker restart sing-box-vpn 2>/dev/null || docker compose -f "$VPN_DIR/docker-compose.yml" restart sing-box 2>/dev/null || true
+            fi
+            echo "[✓] BitTorrent allowed. Egress policy: direct native IP (isolated from WARP)."
+            ;;
+        block|off|disable)
+            echo "[+] Blocking BitTorrent traffic across all node outbounds..."
+            if [[ -f "$manifest_file" ]]; then
+                run_python -c "
+import json
+with open('$manifest_file', 'r', encoding='utf-8') as f:
+    m = json.load(f)
+m.setdefault('security', {})['block_torrents'] = True
+with open('$manifest_file', 'w', encoding='utf-8') as f:
+    json.dump(m, f, indent=2)
+"
+            fi
+            if [[ -f "$config_file" ]]; then
+                run_python -c "
+import json
+with open('$config_file', 'r', encoding='utf-8') as f:
+    c = json.load(f)
+for r in c.get('route', {}).get('rules', []):
+    if r.get('protocol') == 'bittorrent':
+        r['outbound'] = 'block'
+with open('$config_file', 'w', encoding='utf-8') as f:
+    json.dump(c, f, indent=2)
+"
+            fi
+            if command -v docker >/dev/null 2>&1 && docker ps 2>/dev/null | grep -q "sing-box"; then
+                docker restart sing-box-vpn 2>/dev/null || docker compose -f "$VPN_DIR/docker-compose.yml" restart sing-box 2>/dev/null || true
+            fi
+            echo "[✓] BitTorrent traffic is now blocked."
+            ;;
+        status|"")
+            local is_blocked="true"
+            if [[ -f "$manifest_file" ]]; then
+                is_blocked=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('true' if m.get('security', {}).get('block_torrents', True) else 'false')" 2>/dev/null || echo "true")
+            elif [[ -f "$config_file" ]]; then
+                is_blocked=$(run_python -c "import json; c=json.load(open('$config_file')); b = any(r.get('protocol')=='bittorrent' and r.get('outbound')=='block' for r in c.get('route',{}).get('rules',[])); print('true' if b else 'false')" 2>/dev/null || echo "true")
+            fi
+            if [[ "$is_blocked" == "true" ]]; then
+                echo "BitTorrent Policy: Blocked"
+            else
+                echo "BitTorrent Policy: Allowed (Direct Egress only - isolated from WARP)"
+            fi
+            ;;
+        *)
+            echo "Usage: vpn torrent [allow|block|status]" >&2
             return 1
             ;;
     esac
@@ -2203,6 +3025,9 @@ main() {
         user)
             cmd_user "$@"
             ;;
+        tg|telegram)
+            cmd_user_tg "$@"
+            ;;
         system)
             cmd_system "$@"
             ;;
@@ -2221,8 +3046,31 @@ main() {
         doctor)
             cmd_doctor "$@"
             ;;
+        clients)
+            cmd_clients "$@"
+            ;;
+        image)
+            cmd_image "$@"
+            ;;
+        adguard)
+            cmd_adguard "$@"
+            ;;
+        smartdns)
+            cmd_smartdns "$@"
+            ;;
+        torrent)
+            cmd_torrent "$@"
+            ;;
         test-leak)
             cmd_test_leak "$@"
+            ;;
+        test)
+            if [[ "$1" == "remote" ]]; then
+                shift
+                cmd_probe --mode remote "$@"
+            else
+                cmd_probe "$@"
+            fi
             ;;
         probe)
             cmd_probe "$@"

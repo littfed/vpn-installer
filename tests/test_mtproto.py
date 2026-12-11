@@ -44,21 +44,22 @@ def run_bash_cmd(cmd_args, env=None, cwd=None, input_text=None):
 class TestMTProtoProxyTelegram:
     """Automated tests for Ticket 06: MTProto Proxy (mtg v2) for Telegram."""
 
-    def test_docker_compose_template_has_mtg_service(self):
+    def test_docker_compose_template_has_telemt_service(self):
         compose_file = REPO_ROOT / "templates" / "docker-compose.yml"
         assert compose_file.exists(), "templates/docker-compose.yml must exist"
         content = compose_file.read_text()
 
-        assert "mtg:" in content, "docker-compose.yml must define an 'mtg' service"
-        assert "nineseconds/mtg:2" in content, "mtg service must use image nineseconds/mtg:2"
-        assert 'network_mode: "host"' in content or "network_mode: host" in content or "8443:8443" in content, (
-            "mtg must run in host network mode or bind port 8443:8443"
+        assert "mtproto:" in content, "docker-compose.yml must define an 'mtproto' service"
+        assert "ghcr.io/telemt/telemt:latest" in content, "mtproto service must use image ghcr.io/telemt/telemt:latest"
+        assert 'network_mode: "host"' in content or "network_mode: host" in content, (
+            "mtproto must run in host network mode"
         )
         assert "restart: always" in content or "restart: unless-stopped" in content, (
-            "mtg service must have a restart policy"
+            "mtproto service must have a restart policy"
         )
-        # Verify 8443 is configured
-        assert "8443" in content, "mtg service must configure port 8443"
+        assert "./telemt/config.toml:/app/config.toml:ro" in content, (
+            "mtproto service must mount config.toml"
+        )
 
     def test_fake_tls_secret_format_and_properties(self):
         domain = "www.cloudflare.com"
@@ -115,6 +116,14 @@ class TestMTProtoProxyTelegram:
         extracted_domain = bytes.fromhex(domain_part).decode("utf-8")
         assert len(extracted_domain) > 0, "Must successfully decode domain from secret"
 
+        # Verify telemt config.toml generation
+        conf_file = vpn_dir / "telemt" / "config.toml"
+        assert conf_file.exists(), "telemt/config.toml must be created by install.sh"
+        conf_content = conf_file.read_text(encoding="utf-8")
+        assert "use_middle_proxy = true" in conf_content, "telemt config must enable middle proxy"
+        assert extracted_domain in conf_content, "telemt config must specify the domain"
+        assert secret[2:34] in conf_content, "telemt config must include the raw secret"
+
     def test_vpn_user_show_outputs_telegram_link_and_qr(self, tmp_path):
         os_release = tmp_path / "os-release"
         os_release.write_text("ID=ubuntu\nVERSION_ID=22.04\n")
@@ -152,7 +161,10 @@ class TestMTProtoProxyTelegram:
         assert "server=198.51.100.1" in stdout, f"Link must contain server IP. Got:\n{stdout}"
         assert "port=8443" in stdout, f"Link must contain port=8443. Got:\n{stdout}"
         assert "secret=ee" in stdout, f"Link must contain secret=ee... Got:\n{stdout}"
-        assert "#telegramuser" in stdout, f"Link must contain anchor #telegramuser. Got:\n{stdout}"
+        tg_lines = [l.strip() for l in stdout.splitlines() if l.strip().startswith("tg://proxy?")]
+        assert len(tg_lines) >= 1, f"Expected at least one tg:// line. Got:\n{stdout}"
+        for tl in tg_lines:
+            assert "#" not in tl, f"Telegram MTProto link must not contain anchor fragment '#'. Got: {tl}"
 
         # Show user with QR code
         res_qr = run_bash_cmd([str(vpn_bin).replace("\\", "/"), "user", "show", "telegramuser", "--qr"], env=env)

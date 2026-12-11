@@ -1,0 +1,18 @@
+[Unit]
+Description=VPN Installer SmartDNS Server (DoH/DoT/UDP/TCP 53)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/vpn-installer
+ExecStart=/usr/bin/python3 /opt/vpn-installer/scripts/smartdns-server.py --vpn-dir /opt/vpn-installer --dns-host 82.146.63.67 --dns-port 53 --doh-host 127.0.0.1 --doh-port 8053 --dot-host 0.0.0.0 --dot-port 853 --cert /etc/letsencrypt/live/zzz.littfed.ru/fullchain.pem --key /etc/letsencrypt/live/zzz.littfed.ru/privkey.pem
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

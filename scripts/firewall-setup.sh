@@ -8,6 +8,16 @@ VPN_DIR="${VPN_DIR:-/opt/vpn-installer}"
 SKIP_ROOT_CHECK="${SKIP_ROOT_CHECK:-0}"
 TEARDOWN=0
 
+run_python() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$@"
+    elif command -v python >/dev/null 2>&1; then
+        python "$@"
+    else
+        return 1
+    fi
+}
+
 for arg in "$@"; do
     case "$arg" in
         --teardown|-d)
@@ -89,7 +99,11 @@ teardown_firewall() {
         ufw delete allow 443/udp 2>/dev/null || true
         ufw delete allow 8443/tcp 2>/dev/null || true
         ufw delete allow 8443/udp 2>/dev/null || true
+        ufw delete allow 2083/tcp 2>/dev/null || true
         ufw delete allow 48291/udp 2>/dev/null || true
+        ufw delete allow 53/tcp 2>/dev/null || true
+        ufw delete allow 53/udp 2>/dev/null || true
+        ufw delete allow 853/tcp 2>/dev/null || true
         ufw delete allow 20000:30000/udp 2>/dev/null || true
         ufw route delete allow in on awg0 2>/dev/null || true
     fi
@@ -102,21 +116,51 @@ setup_firewall() {
     ssh_port=$(detect_ssh_port)
     echo "[+] Detected SSH port: ${ssh_port}"
 
+    local manifest_file="${VPN_DIR}/manifest.json"
+    local allow_awg=1
+    local allow_mtproto=1
+    local allow_adguard=0
+
+    if [[ -f "$manifest_file" ]]; then
+        local awg_val
+        awg_val=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('0' if m.get('protocols',{}).get('amneziawg',{}).get('enabled') is False else '1')" 2>/dev/null || echo "1")
+        allow_awg="$awg_val"
+
+        local mtp_val
+        mtp_val=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('0' if m.get('protocols',{}).get('mtproto',{}).get('enabled') is False else '1')" 2>/dev/null || echo "1")
+        allow_mtproto="$mtp_val"
+
+        local adg_val
+        adg_val=$(run_python -c "import json; m=json.load(open('$manifest_file')); print('1' if m.get('adguard',{}).get('enabled') else '0')" 2>/dev/null || echo "0")
+        allow_adguard="$adg_val"
+    fi
+
     # 1. Setup UFW rules if ufw is installed
     if command -v ufw >/dev/null 2>&1; then
         echo "[+] Configuring UFW rules..."
         ufw default deny incoming 2>/dev/null || true
         ufw default allow outgoing 2>/dev/null || true
 
-        # Essential ports: SSH, HTTP, HTTPS/VLESS, Hysteria2, MTProto, Port Hopping Range
+        # Essential ports: SSH, HTTP, HTTPS/VLESS, Hysteria2, ShadowTLS, TUIC
         ufw allow "${ssh_port}/tcp" 2>/dev/null || true
         ufw allow 80/tcp 2>/dev/null || true
         ufw allow 443/tcp 2>/dev/null || true
         ufw allow 443/udp 2>/dev/null || true
-        ufw allow 8443/tcp 2>/dev/null || true
+        ufw allow 2083/tcp 2>/dev/null || true
         ufw allow 8443/udp 2>/dev/null || true
-        ufw allow 48291/udp 2>/dev/null || true
+        if [[ "$allow_mtproto" == "1" ]]; then
+            ufw allow 8443/tcp 2>/dev/null || true
+        fi
+        if [[ "$allow_awg" == "1" ]]; then
+            ufw allow 48291/udp 2>/dev/null || true
+        fi
+        if [[ "$allow_adguard" == "1" ]]; then
+            ufw allow 53/tcp 2>/dev/null || true
+            ufw allow 53/udp 2>/dev/null || true
+            ufw allow 853/tcp 2>/dev/null || true
+        fi
         ufw allow 20000:30000/udp 2>/dev/null || true
+        ufw allow from 172.16.0.0/12 to any port 3000 proto tcp 2>/dev/null || true
 
         # Enable UFW non-interactively if inactive
         ufw --force enable 2>/dev/null || true
@@ -136,28 +180,30 @@ setup_firewall() {
         fi
     fi
 
-    # 3. Enable IP forwarding and NAT MASQUERADE for AmneziaWG (10.8.0.0/16)
-    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    # 3. Enable IP forwarding and NAT MASQUERADE for AmneziaWG (10.8.0.0/16) if enabled
+    if [[ "$allow_awg" == "1" ]]; then
+        sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 
-    if command -v iptables >/dev/null 2>&1; then
-        local def_if
-        def_if=$(ip route 2>/dev/null | grep -E '^default' | awk '{print $5}' | head -n1 || true)
-        if [[ -z "$def_if" ]]; then
-            def_if="eth0"
-        fi
-        while iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o "$def_if" -j MASQUERADE 2>/dev/null; do
-            iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o "$def_if" -j MASQUERADE 2>/dev/null || break
-        done
-        if ! iptables -t nat -C POSTROUTING -s 10.8.0.0/16 -o "$def_if" -j MASQUERADE 2>/dev/null; then
-            iptables -t nat -A POSTROUTING -s 10.8.0.0/16 -o "$def_if" -j MASQUERADE 2>/dev/null || true
-        fi
+        if command -v iptables >/dev/null 2>&1; then
+            local def_if
+            def_if=$(ip route 2>/dev/null | grep -E '^default' | awk '{print $5}' | head -n1 || true)
+            if [[ -z "$def_if" ]]; then
+                def_if="eth0"
+            fi
+            while iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o "$def_if" -j MASQUERADE 2>/dev/null; do
+                iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o "$def_if" -j MASQUERADE 2>/dev/null || break
+            done
+            if ! iptables -t nat -C POSTROUTING -s 10.8.0.0/16 -o "$def_if" -j MASQUERADE 2>/dev/null; then
+                iptables -t nat -A POSTROUTING -s 10.8.0.0/16 -o "$def_if" -j MASQUERADE 2>/dev/null || true
+            fi
 
-        # Allow forwarding for AmneziaWG subnet (10.8.0.0/16)
-        if ! iptables -C FORWARD -s 10.8.0.0/16 -j ACCEPT 2>/dev/null; then
-            iptables -I FORWARD 1 -s 10.8.0.0/16 -j ACCEPT
-        fi
-        if ! iptables -C FORWARD -d 10.8.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; then
-            iptables -I FORWARD 2 -d 10.8.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+            # Allow forwarding for AmneziaWG subnet (10.8.0.0/16)
+            if ! iptables -C FORWARD -s 10.8.0.0/16 -j ACCEPT 2>/dev/null; then
+                iptables -I FORWARD 1 -s 10.8.0.0/16 -j ACCEPT
+            fi
+            if ! iptables -C FORWARD -d 10.8.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; then
+                iptables -I FORWARD 2 -d 10.8.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+            fi
         fi
     fi
 

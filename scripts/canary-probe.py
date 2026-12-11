@@ -9,6 +9,7 @@ Maintains Circuit Breaker state in node-health.json (2 failures -> degraded, 2 s
 """
 
 import argparse
+import base64
 import datetime
 import json
 import os
@@ -19,6 +20,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
 def find_singbox(override_bin=None):
@@ -213,7 +217,7 @@ def probe_tuic(node, singbox_bin, user=None, timeout=5.0):
     password = user.get("password") or "canary_password"
     sni = tuic.get("sni") or node.get("protocols", {}).get("vless_reality", {}).get("sni", "gateway.icloud.com")
 
-    inbound_port = find_free_port()
+    inbound_port = get_free_port()
 
     config = {
         "log": {"level": "warn"},
@@ -352,12 +356,13 @@ def probe_amneziawg(node, user=None, timeout=2.5):
     host = node.get("server") or node.get("ipv4") or "127.0.0.1"
     port = int(awg.get("port", 48291))
 
-    h1 = int(awg.get("h1", 123456))
-    h2 = int(awg.get("h2", 234567))
+    hpk_b64 = awg.get("header_protection_key", "")
+    h1 = int(awg.get("h1", 1 if hpk_b64 else 123456))
+    h2 = int(awg.get("h2", 2 if hpk_b64 else 234567))
     jc = int(awg.get("jc", 5))
-    jmin = int(awg.get("jmin", 40))
-    jmax = int(awg.get("jmax", 70))
-    s1 = int(awg.get("s1", 35))
+    jmin = int(awg.get("jmin", 10 if hpk_b64 else 40))
+    jmax = int(awg.get("jmax", 50 if hpk_b64 else 70))
+    s1 = max(12 if hpk_b64 else 5, int(awg.get("s1", 15)))
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
@@ -369,11 +374,24 @@ def probe_amneziawg(node, user=None, timeout=2.5):
             junk_len = secrets.randbelow(max(1, jmax - jmin + 1)) + jmin
             sock.sendto(secrets.token_bytes(junk_len), (host, port))
 
-        # 2. Build AmneziaWG Handshake Initiation packet
-        header = h1.to_bytes(4, "little")
+        # 2. Build AmneziaWG Handshake Initiation packet (AWG 3.1 / 1.0 compatible)
         sender_index = secrets.token_bytes(4)
         noise_body = secrets.token_bytes(140)
         padding = secrets.token_bytes(s1)
+
+        if hpk_b64:
+            try:
+                from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+                hpk = base64.b64decode(hpk_b64)
+                nonce = b"\x00\x00\x00\x00" + (padding[:12] if len(padding) >= 12 else (padding + b"\x00" * 12)[:12])
+                cipher = Cipher(algorithms.ChaCha20(hpk, nonce), mode=None)
+                encryptor = cipher.encryptor()
+                header = encryptor.update(h1.to_bytes(4, "little"))
+            except Exception:
+                header = h1.to_bytes(4, "little")
+        else:
+            header = h1.to_bytes(4, "little")
+
         init_pkt = header + sender_index + noise_body + padding
 
         sock.sendto(init_pkt, (host, port))
@@ -390,7 +408,7 @@ def probe_amneziawg(node, user=None, timeout=2.5):
                 "h2_validated": is_h2,
                 "error": ""
             }
-        except socket.timeout:
+        except (socket.timeout, ConnectionResetError):
             latency_ms = round((time.time() - t0) * 1000.0, 1)
             return {
                 "success": True,
@@ -459,6 +477,332 @@ def update_circuit_breaker(current_state, probe_result):
         "last_checked": now_iso,
         "history": history
     }
+
+
+def build_clash_api_probe_config(nodes_data, user, controller_port, secret):
+    """
+    Builds a unified Sing-box JSON config with experimental.clash_api enabled
+    and outbounds for all enabled proxy protocols across all nodes.
+    Returns (config_dict, proxy_tags) where proxy_tags is a list of (node_name, proto_key, outbound_tag).
+    """
+    user = user or {}
+    uuid = user.get("uuid") or "00000000-0000-0000-0000-000000000000"
+    user_pass = user.get("password") or "canary_password"
+
+    outbounds = []
+    proxy_tags = []
+
+    for idx, node in enumerate(nodes_data.get("nodes", [])):
+        node_name = node.get("name", f"Node-{idx+1}")
+        clean_name = "".join(c if c.isalnum() or c in ("-", "_") else "-" for c in node_name)
+        host = node.get("server") or node.get("ipv4") or "127.0.0.1"
+        protocols = node.get("protocols", {})
+
+        # 1. VLESS Reality
+        vless = protocols.get("vless_reality", {})
+        if vless and vless.get("enabled", True) and vless.get("public_key"):
+            tag = f"{clean_name}-reality"
+            outbounds.append({
+                "type": "vless",
+                "tag": tag,
+                "server": host,
+                "server_port": vless.get("port", 443),
+                "uuid": uuid,
+                "flow": "xtls-rprx-vision",
+                "tls": {
+                    "enabled": True,
+                    "server_name": vless.get("sni", "gateway.icloud.com"),
+                    "utls": {"enabled": True, "fingerprint": "chrome"},
+                    "reality": {
+                        "enabled": True,
+                        "public_key": vless.get("public_key"),
+                        "short_id": vless.get("short_id", "")
+                    }
+                }
+            })
+            proxy_tags.append((node_name, "vless_reality", tag))
+
+        # 2. Hysteria 2
+        hy2 = protocols.get("hysteria2", {})
+        if hy2 and hy2.get("enabled", True):
+            tag = f"{clean_name}-hy2"
+            obfs_pwd = hy2.get("obfs_password")
+            hy2_ob = {
+                "type": "hysteria2",
+                "tag": tag,
+                "server": host,
+                "server_port": hy2.get("port", 443),
+                "password": user_pass,
+                "tls": {
+                    "enabled": True,
+                    "server_name": hy2.get("sni", "gateway.icloud.com"),
+                    "insecure": True
+                }
+            }
+            if obfs_pwd:
+                hy2_ob["obfs"] = {
+                    "type": "salamander",
+                    "password": obfs_pwd
+                }
+            outbounds.append(hy2_ob)
+            proxy_tags.append((node_name, "hysteria2", tag))
+
+        # 3. TUIC v5
+        tuic = protocols.get("tuic", {})
+        if tuic and tuic.get("enabled", True):
+            tag = f"{clean_name}-tuic"
+            outbounds.append({
+                "type": "tuic",
+                "tag": tag,
+                "server": host,
+                "server_port": tuic.get("port", 8443),
+                "uuid": uuid,
+                "password": user_pass,
+                "congestion_control": "bbr",
+                "tls": {
+                    "enabled": True,
+                    "server_name": tuic.get("sni", "gateway.icloud.com"),
+                    "alpn": ["h3"],
+                    "insecure": True
+                }
+            })
+            proxy_tags.append((node_name, "tuic", tag))
+
+        # 4. ShadowTLS v3
+        stls = protocols.get("shadowtls", {})
+        if stls and stls.get("enabled", True) and stls.get("password"):
+            stls_tag = f"{clean_name}-stls-transport"
+            ss_tag = f"{clean_name}-shadowtls"
+            outbounds.append({
+                "type": "shadowtls",
+                "tag": stls_tag,
+                "server": host,
+                "server_port": stls.get("port", 2083),
+                "version": 3,
+                "password": stls.get("password"),
+                "tls": {
+                    "enabled": True,
+                    "server_name": stls.get("decoy_sni", "gateway.icloud.com"),
+                    "utls": {"enabled": True, "fingerprint": "chrome"}
+                }
+            })
+            outbounds.append({
+                "type": "shadowsocks",
+                "tag": ss_tag,
+                "server": host,
+                "server_port": stls.get("port", 2083),
+                "method": stls.get("ss_method", "2022-blake3-aes-128-gcm"),
+                "password": stls.get("ss_key", user_pass),
+                "detour": stls_tag
+            })
+            proxy_tags.append((node_name, "shadowtls", ss_tag))
+
+    # Direct outbound as fallback
+    outbounds.append({"type": "direct", "tag": "direct"})
+
+    mixed_port = get_free_port()
+    config = {
+        "log": {"level": "warn"},
+        "experimental": {
+            "clash_api": {
+                "external_controller": f"127.0.0.1:{controller_port}",
+                "secret": secret
+            }
+        },
+        "inbounds": [
+            {
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": mixed_port
+            }
+        ],
+        "outbounds": outbounds
+    }
+    return config, proxy_tags
+
+
+def query_clash_delay(controller_port, secret, tag, target_url, timeout_ms=5000):
+    """
+    Queries Sing-box Clash API: GET /proxies/{tag}/delay?url={target_url}&timeout={timeout_ms}
+    Returns int (delay in ms) or None if timeout/error.
+    """
+    encoded_url = urllib.parse.quote(target_url, safe="")
+    encoded_tag = urllib.parse.quote(tag, safe="")
+    req_url = f"http://127.0.0.1:{controller_port}/proxies/{encoded_tag}/delay?url={encoded_url}&timeout={timeout_ms}"
+    headers = {}
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+
+    req = urllib.request.Request(req_url, headers=headers)
+    try:
+        timeout_sec = (timeout_ms / 1000.0) + 1.0
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            if resp.status == 200:
+                payload = json.loads(resp.read().decode("utf-8"))
+                return payload.get("delay")
+    except Exception:
+        return None
+    return None
+
+
+def measure_clash_proxy_multitarget(controller_port, secret, tag, timeout_ms=5000):
+    """
+    Performs multi-target delay testing against:
+    1. https://www.google.com/generate_204 (Censorship bypass / RTT)
+    2. https://api.telegram.org (Telegram infrastructure reachability)
+    Computes average delay and status.
+    """
+    g_delay = query_clash_delay(controller_port, secret, tag, "https://www.google.com/generate_204", timeout_ms)
+    tg_delay = query_clash_delay(controller_port, secret, tag, "https://api.telegram.org", timeout_ms)
+
+    if g_delay is not None and tg_delay is not None:
+        avg_delay = round((g_delay + tg_delay) / 2.0, 1)
+        return {
+            "success": True,
+            "latency_ms": avg_delay,
+            "tspu_bypass_ok": True,
+            "warp_ok": True,
+            "targets": {"google_ms": g_delay, "telegram_ms": tg_delay},
+            "error": ""
+        }
+    elif g_delay is not None or tg_delay is not None:
+        val = g_delay if g_delay is not None else tg_delay
+        return {
+            "success": True,
+            "latency_ms": float(val),
+            "tspu_bypass_ok": True,
+            "warp_ok": False,
+            "targets": {"google_ms": g_delay, "telegram_ms": tg_delay},
+            "error": f"Partial reachability: google={g_delay}ms, tg={tg_delay}ms"
+        }
+    else:
+        return {
+            "success": False,
+            "latency_ms": None,
+            "tspu_bypass_ok": False,
+            "warp_ok": False,
+            "targets": {"google_ms": None, "telegram_ms": None},
+            "error": "Timeout or probe failure against both Google 204 and Telegram API"
+        }
+
+
+def run_remote_api_probe(nodes_data, health_data, singbox_bin, user=None, timeout=5.0, target_node=None, target_proto=None):
+    """
+    Synthetic E2E latency tester via Sing-box Remote Management (Clash API).
+    Spins up an ephemeral Sing-box process with clash_api, measures multi-target RTT,
+    updates Circuit Breaker registry and shuts down the runner.
+    """
+    if not singbox_bin:
+        # Fallback to standard probes if sing-box binary is not directly executable
+        return run_all_probes(
+            nodes_data, health_data, singbox_bin,
+            user=user, timeout=timeout, target_node=target_node, target_proto=target_proto
+        )
+
+    controller_port = get_free_port()
+    secret = secrets.token_hex(16)
+    config, proxy_tags = build_clash_api_probe_config(nodes_data, user, controller_port, secret)
+
+    results = {}
+    new_health = dict(health_data)
+    nodes_health = new_health.setdefault("nodes", {})
+
+    # Initialize results mapping
+    for idx, node in enumerate(nodes_data.get("nodes", [])):
+        n_name = node.get("name", f"Node-{idx+1}")
+        if target_node and n_name.lower() != target_node.lower():
+            continue
+        results[n_name] = {}
+        node_state = nodes_health.setdefault(n_name, {"protocols": {}})
+        node_state.setdefault("protocols", {})
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+        json.dump(config, tf, indent=2)
+        cfg_path = tf.name
+
+    proc = None
+    timeout_ms = int(timeout * 1000)
+
+    try:
+        proc = subprocess.Popen(
+            [singbox_bin, "run", "-c", cfg_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+
+        if not wait_port_open(controller_port, timeout=3.0):
+            # Fallback to local probes if controller port did not open
+            return run_all_probes(
+                nodes_data, health_data, singbox_bin,
+                user=user, timeout=timeout, target_node=target_node, target_proto=target_proto
+            )
+
+        # 1. Measure all Clash API proxy outbounds
+        for node_name, proto_key, tag in proxy_tags:
+            if target_node and node_name.lower() != target_node.lower():
+                continue
+            if target_proto and proto_key != target_proto:
+                continue
+
+            node_results = results.setdefault(node_name, {})
+            proto_state = nodes_health[node_name]["protocols"]
+
+            res = measure_clash_proxy_multitarget(controller_port, secret, tag, timeout_ms=timeout_ms)
+            node_results[proto_key] = res
+            proto_state[proto_key] = update_circuit_breaker(proto_state.get(proto_key, {}), res)
+
+        # 2. Run socket probes for MTProto and AmneziaWG
+        for idx, node in enumerate(nodes_data.get("nodes", [])):
+            node_name = node.get("name", f"Node-{idx+1}")
+            if target_node and node_name.lower() != target_node.lower():
+                continue
+
+            node_results = results.setdefault(node_name, {})
+            proto_state = nodes_health[node_name]["protocols"]
+
+            if not target_proto or target_proto in ("mtp", "mtproto"):
+                res_mtp = probe_mtproto(node, timeout=3.0)
+                node_results["mtproto"] = res_mtp
+                if not res_mtp.get("skipped"):
+                    proto_state["mtproto"] = update_circuit_breaker(proto_state.get("mtproto", {}), res_mtp)
+
+            if not target_proto or target_proto in ("awg", "amnezia", "amneziawg"):
+                res_awg = probe_amneziawg(node, user=user, timeout=timeout)
+                node_results["amneziawg"] = res_awg
+                if not res_awg.get("skipped"):
+                    proto_state["amneziawg"] = update_circuit_breaker(proto_state.get("amneziawg", {}), res_awg)
+
+            # Node overall status
+            statuses = [p.get("status") for p in proto_state.values() if isinstance(p, dict) and "status" in p]
+            if statuses and all(s in ("degraded", "offline") for s in statuses):
+                nodes_health[node_name]["status"] = "offline"
+            elif statuses and any(s == "degraded" for s in statuses):
+                nodes_health[node_name]["status"] = "degraded"
+            else:
+                nodes_health[node_name]["status"] = "healthy"
+
+            nodes_health[node_name]["last_checked"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        new_health["last_updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        return results, new_health
+
+    finally:
+        if proc:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if os.path.exists(cfg_path):
+            try:
+                os.unlink(cfg_path)
+            except Exception:
+                pass
 
 
 def run_all_probes(nodes_data, health_data, singbox_bin, user=None, timeout=5.0, target_node=None, target_proto=None):
@@ -580,6 +924,8 @@ def main():
     parser.add_argument("--node", default=None, help="Filter by specific node name")
     parser.add_argument("--protocol", default=None, help="Filter by specific protocol (vless, hy2, tuic, awg, mtproto)")
     parser.add_argument("--timeout", type=float, default=5.0, help="Timeout in seconds for each probe")
+    parser.add_argument("--mode", choices=["local", "remote"], default="remote", help="Probe execution mode: 'remote' (Clash API multi-target) or 'local' (individual sing-box processes)")
+    parser.add_argument("--remote", action="store_true", help="Force remote mode via Clash API")
     parser.add_argument("--dry-run", action="store_true", help="Do not save results to health-file")
     parser.add_argument("--json", action="store_true", help="Output JSON results to stdout")
     parser.add_argument("--quiet", action="store_true", help="Suppress non-error stdout")
@@ -612,11 +958,19 @@ def main():
         except Exception:
             health_data = {}
 
-    results, new_health = run_all_probes(
-        nodes_data, health_data, singbox_bin,
-        user=probe_user,
-        timeout=args.timeout, target_node=args.node, target_proto=args.protocol
-    )
+    mode = "remote" if args.remote else args.mode
+    if mode == "remote" and singbox_bin:
+        results, new_health = run_remote_api_probe(
+            nodes_data, health_data, singbox_bin,
+            user=probe_user,
+            timeout=args.timeout, target_node=args.node, target_proto=args.protocol
+        )
+    else:
+        results, new_health = run_all_probes(
+            nodes_data, health_data, singbox_bin,
+            user=probe_user,
+            timeout=args.timeout, target_node=args.node, target_proto=args.protocol
+        )
 
     if not args.dry_run:
         save_health_file(args.health_file, new_health)

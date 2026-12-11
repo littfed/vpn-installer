@@ -1,0 +1,12 @@
+[Unit]
+Description=Run WARP Endpoint Watchdog every 20 minutes
+After=network-online.target
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=20min
+RandomizedDelaySec=60s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

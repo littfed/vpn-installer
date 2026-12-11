@@ -220,11 +220,11 @@ def test_install_configures_warp_egress(installed_env, mock_warp_api):
     for expected_tag in ["geosite-openai", "geosite-anthropic", "geosite-google", "geosite-cursor"]:
         assert expected_tag in rule_set_tags, f"{expected_tag} must be in route.rule_set"
 
-    # Check route.rules directs AI rule sets to warp-out
+    # Check route.rules directs AI rule sets to warp-out or warp-failover
     rules = config.get("route", {}).get("rules", [])
     ai_rule_found = False
     for r in rules:
-        if r.get("outbound") == "warp-out":
+        if r.get("outbound") in ("warp-out", "warp-failover"):
             rs_list = r.get("rule_set", [])
             if isinstance(rs_list, str):
                 rs_list = [rs_list]
@@ -232,7 +232,7 @@ def test_install_configures_warp_egress(installed_env, mock_warp_api):
                 ai_rule_found = True
                 break
 
-    assert ai_rule_found, "route.rules must have rule directing AI rule_sets to warp-out"
+    assert ai_rule_found, "route.rules must have rule directing AI rule_sets to warp-out or warp-failover"
 
 
 def test_user_sync_preserves_warp(installed_env, mock_warp_api):

@@ -1,0 +1,255 @@
+{
+  "providers": [
+    {
+      "id": "pereval-free-doh",
+      "name": "Pereval Free DoH",
+      "type": "doh",
+      "endpoint": "https://free.pereval.top/dns-query",
+      "priority": 1,
+      "enabled": true
+    },
+    {
+      "id": "pereval-free-udp",
+      "name": "Pereval Free UDP 53",
+      "type": "udp",
+      "endpoint": "153.80.200.170:53",
+      "priority": 2,
+      "enabled": true
+    },
+    {
+      "id": "geohide-doh",
+      "name": "GeoHide DoH",
+      "type": "doh",
+      "endpoint": "https://geohide.ru/dns-query",
+      "priority": 3,
+      "enabled": true
+    },
+    {
+      "id": "bezmezhau-doh",
+      "name": "Bezmezhau DoH",
+      "type": "doh",
+      "endpoint": "https://dns.bezmezhau.com/dns-query",
+      "priority": 4,
+      "enabled": true
+    }
+  ],
+  "categories": {
+    "gemini": {
+      "probe_domain": "gemini.google.com",
+      "prefer_country": [
+        "US",
+        "NL",
+        "DE",
+        "GB",
+        "SE"
+      ],
+      "domains": [
+        "gemini.google",
+        "gemini.google.com",
+        "aistudio.google.com",
+        "makersuite.google.com",
+        "ai.studio",
+        "ai.dev",
+        "bard.google.com",
+        "ai.google.dev",
+        "generativeai.google",
+        "generativelanguage.googleapis.com",
+        "alkalimakersuite-pa.clients6.google.com",
+        "alkalimakersuite-pa.googleapis.com",
+        "alkalimakersuiteapplets.pa.clients6.google.com",
+        "alkalimakersuiteapplets.pa.googleapis.com",
+        "webchannel-alkalimakersuite-pa.clients6.google.com",
+        "webchannel-alkalimakersuite-pa.googleapis.com",
+        "alkalicore-pa.clients6.google.com",
+        "alkalicore-pa.googleapis.com",
+        "makersuite-pa.clients6.google.com",
+        "makersuite-pa.googleapis.com",
+        "waa-pa.clients6.google.com",
+        "waa-pa.googleapis.com",
+        "cloudconsole-pa.clients6.google.com",
+        "signaller-pa.clients6.google.com",
+        "signaler-pa.clients6.google.com",
+        "signaler-pa.googleapis.com",
+        "scf.usercontent.goog",
+        "safecontentframe.static.usercontent.goog",
+        "notebooklm.google",
+        "notebook.google",
+        "notebook.google.com",
+        "notebooklm.google.com",
+        "notebook.cloud.google.com",
+        "notebooklm.cloud.google.com",
+        "notebooklm-pa.googleapis.com",
+        "notebooklm-pa.clients6.google.com",
+        "notebooklm.googleapis.com",
+        "notebooklm.clients6.google.com",
+        "labstailwind.pa.googleapis.com",
+        "labstailwind-pa.googleapis.com",
+        "labstailwind-pa.clients6.google.com",
+        "tailwind-pa.googleapis.com",
+        "tailwind-pa.clients6.google.com",
+        "jules.google",
+        "jules.google.com",
+        "labs.google",
+        "labs.google.com",
+        "opal.google",
+        "opal.google.com",
+        "aitestkitchen.withgoogle.com",
+        "deepmind.google",
+        "deepmind.com",
+        "cloudcode-pa.googleapis.com",
+        "cloudaicompanion.googleapis.com",
+        "aiplatform.googleapis.com",
+        "iamcredentials.googleapis.com",
+        "aida.googleapis.com",
+        "geller-pa.googleapis.com",
+        "geller-pa.clients6.google.com",
+        "proactivebackend-pa.googleapis.com",
+        "proactivebackend-pa.clients6.google.com",
+        "robinfrontend-pa.googleapis.com",
+        "robinfrontend-pa.clients6.google.com",
+        "speechs3proto2-pa.googleapis.com",
+        "speechs3proto2-pa.clients6.google.com",
+        "taskassist-pa.googleapis.com",
+        "taskassist-pa.clients6.google.com",
+        "tasks-pa.googleapis.com",
+        "tasks-pa.clients6.google.com",
+        "tasks.googleapis.com",
+        "assistantfrontend-pa.googleapis.com",
+        "assistantfrontend-pa.clients6.google.com",
+        "assistant-s3-pa.googleapis.com",
+        "lamssettings-pa.googleapis.com",
+        "lamssettings-pa.clients6.google.com",
+        "appsgenaiserver-pa.clients.google.com",
+        "appsgenaiserver-pa.clients6.google.com",
+        "appsgenaiserver-pa.googleapis.com",
+        "stitch.withgoogle.com",
+        "gemini.gstatic.com",
+        "geminiweb-pa.clients.google.com",
+        "geminiweb-pa.clients6.google.com",
+        "geminiweb-pa.googleapis.com",
+        "opal.withgoogle.com",
+        "notebook-pa.googleapis.com",
+        "playground.google",
+        "lh3.google.com",
+        "lh3.googleusercontent.com",
+        "lh4.googleusercontent.com",
+        "lh5.googleusercontent.com",
+        "lh6.googleusercontent.com",
+        "usercontent.google.com",
+        "contribution.usercontent.google.com"
+      ]
+    },
+    "antigravity": {
+      "probe_domain": "daily-cloudcode-pa.googleapis.com",
+      "prefer_country": [
+        "US",
+        "NL",
+        "DE",
+        "GB",
+        "SE"
+      ],
+      "domains": [
+        "antigravity.google",
+        "antigravity.google.com",
+        "antigravity-pa.googleapis.com",
+        "antigravity.googleapis.com",
+        "antigravity-unleash.goog",
+        "antigravity-auto-updater-974169037036.us-central1.run.app",
+        "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+        "antigravity-hub-auto-updater-974169037036.us-central1.run.app",
+        "daily-cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.sandbox.googleapis.com",
+        "preprod-daily-cloudcode-pa.sandbox.googleapis.com",
+        "autopush-cloudcode-pa.sandbox.googleapis.com",
+        "staging-cloudaicompanion.sandbox.googleapis.com",
+        "aicode.googleapis.com",
+        "businessaicode.googleapis.com",
+        "businessaicode.us.rep.googleapis.com",
+        "businessaicode.eu.rep.googleapis.com",
+        "aiplatform.us.rep.googleapis.com",
+        "aiplatform.eu.rep.googleapis.com",
+        "discoveryengine.googleapis.com",
+        "us-discoveryengine.googleapis.com",
+        "eu-discoveryengine.googleapis.com",
+        "jetski-webchannel.googleapis.com",
+        "appcatalyst.pa.googleapis.com",
+        "developerprofiles-pa.googleapis.com"
+      ]
+    },
+    "chatgpt": {
+      "probe_domain": "chatgpt.com",
+      "prefer_country": [
+        "US",
+        "NL",
+        "DE",
+        "GB",
+        "SE"
+      ],
+      "domains": [
+        "openai.com",
+        "api.openai.com",
+        "images.openai.com",
+        "chatgpt.com",
+        "oaistatic.com",
+        "persistent.oaistatic.com",
+        "oaiusercontent.com",
+        "files.oaiusercontent.com",
+        "oaistatsig.com",
+        "chat.com",
+        "sora.com",
+        "chatgpt.site",
+        "searchgpt.com",
+        "auth0.com"
+      ]
+    },
+    "claude": {
+      "probe_domain": "claude.ai",
+      "prefer_country": [
+        "US",
+        "NL",
+        "DE",
+        "GB",
+        "SE"
+      ],
+      "domains": [
+        "claude.ai",
+        "claude.com",
+        "claudeusercontent.com",
+        "anthropic.com",
+        "www.anthropic.com",
+        "api.anthropic.com",
+        "sso.claude.com"
+      ]
+    },
+    "cursor": {
+      "probe_domain": "cursor.com",
+      "prefer_country": [
+        "US",
+        "NL",
+        "DE",
+        "GB",
+        "SE"
+      ],
+      "domains": [
+        "cursor.sh",
+        "cursor.com",
+        "api2.cursor.sh",
+        "cursorapi.com",
+        "cursor-cdn.com",
+        "cursorvm.com"
+      ]
+    }
+  },
+  "security": {
+    "allowlist_cidrs": [],
+    "rrl_rps": 30,
+    "rrl_burst": 60,
+    "allow_unauthenticated_doh": false
+  },
+  "rollout": {
+    "sync_nodes": [
+      "Node-7"
+    ],
+    "auto_sync": false
+  }
+}
