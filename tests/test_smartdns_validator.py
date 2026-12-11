@@ -384,4 +384,49 @@ def test_render_adguard_updates_filtering_rewrites_section_with_enabled_true():
     assert rendered.count("rewrites:") == 1
 
 
+def test_run_check_antigravity_ignores_fast_non_gemini_provider(tmp_path):
+    cfg = {
+        "providers": [
+            {"id": "plain-dns", "type": "doh", "endpoint": "https://dns.adguard-dns.com/dns-query", "priority": 1, "enabled": True},
+            {"id": "smart-dns", "type": "doh", "endpoint": "https://free.pereval.top/dns-query", "priority": 2, "enabled": True},
+        ],
+        "categories": {
+            "gemini": {
+                "probe_domain": "gemini.google.com",
+                "prefer_country": ["US", "NL"],
+                "domains": ["gemini.google.com"],
+            },
+            "antigravity": {
+                "probe_domain": "daily-cloudcode-pa.googleapis.com",
+                "prefer_country": ["US", "NL"],
+                "domains": ["daily-cloudcode-pa.googleapis.com"],
+            },
+        },
+        "rollout": {"sync_nodes": ["Node-7"], "auto_sync": False},
+    }
+    (tmp_path / "smartdns-providers.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    def fake_query(prov, dom):
+        if prov["id"] == "plain-dns":
+            return (["142.250.74.42"], None, 8.0)
+        return (["162.35.51.215"], None, 40.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        if slug == "antigravity":
+            lat = 10.0 if ip == "142.250.74.42" else 110.0
+            return {"ok": True, "country": "", "arr9x": False, "latency_ms": lat, "error": None}
+        if ip == "142.250.74.42":
+            return {"ok": False, "country": "RU", "arr9x": False, "latency_ms": 10.0, "error": "blocked_country:RU"}
+        return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 110.0, "error": None}
+
+    with patch.object(val, "query_provider", side_effect=fake_query), patch.object(
+        val, "probe_category", side_effect=fake_probe
+    ):
+        state = val.run_check(tmp_path)
+
+    assert state["categories"]["gemini"]["active_ip"] == "162.35.51.215"
+    assert state["categories"]["antigravity"]["active_ip"] == "162.35.51.215"
+
+
+
 

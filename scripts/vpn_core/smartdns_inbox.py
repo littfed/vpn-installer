@@ -570,7 +570,7 @@ def qualify_candidate(
         elif res.get("error"):
             probe_errors.append(str(res["error"]))
 
-    if categories_ok:
+    if "gemini" in categories_ok:
         return {
             "stage": "promoted",
             "categories_ok": categories_ok,
@@ -593,7 +593,7 @@ def qualify_candidate(
         "categories_ok": [],
         "detected_country": None,
         "latency_ms": None,
-        "last_error": probe_errors[0] if probe_errors else "probe_failed",
+        "last_error": probe_errors[0] if probe_errors else "gemini_not_unblocked",
     }
 
 
@@ -618,6 +618,9 @@ def sync_promoted_to_providers(
         if not ptype or not endpoint or (ptype, endpoint) in existing_keys:
             continue
         if stage == "promoted":
+            cats = cand.get("categories_ok")
+            if isinstance(cats, list) and "gemini" not in cats:
+                continue
             enabled = True
         elif stage == "quarantine" and int(cand.get("success_count", 0)) > 0:
             enabled = False
@@ -1023,6 +1026,12 @@ def update_inbox_lifecycle_from_health(
 
     for key, cand in cands_map.items():
         if not isinstance(cand, dict):
+            continue
+        if cand.get("stage") == "promoted" and isinstance(cand.get("categories_ok"), list) and "gemini" not in cand["categories_ok"]:
+            cand["stage"] = "quarantine"
+            cand["last_error"] = "gemini_not_unblocked"
+            cand["last_checked"] = now
+            changed = True
             continue
         pid = cand.get("provider_id")
         if not pid or pid not in provider_health:

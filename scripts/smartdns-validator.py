@@ -588,9 +588,13 @@ def run_check(
         }
 
     new_categories: Dict[str, Any] = {}
-    for slug, cat in categories.items():
-        if not isinstance(cat, dict):
-            continue
+    gemini_ok_ips: set = set()
+    gemini_ok_providers: set = set()
+    ordered_cat_items = sorted(
+        ((slug, cat) for slug, cat in categories.items() if isinstance(cat, dict)),
+        key=lambda item: (0 if item[0] == "gemini" else 1),
+    )
+    for slug, cat in ordered_cat_items:
         probe_domain = cat.get("probe_domain") or ""
         prefer_country = cat.get("prefer_country") or []
 
@@ -609,19 +613,31 @@ def run_check(
 
         candidates: List[Dict[str, Any]] = []
         for ip in ordered_ips:
+            pid = ip_to_provider[ip]
             res = probe_category(slug, ip, probe_domain=probe_domain)
+            is_ok = bool(res.get("ok"))
+            err = res.get("error")
+            if slug == "antigravity" and gemini_ok_providers and ip not in gemini_ok_ips and pid not in gemini_ok_providers:
+                is_ok = False
+                err = err or "non_gemini_provider"
             candidates.append(
                 {
                     "ip": ip,
-                    "provider_id": ip_to_provider[ip],
-                    "ok": bool(res.get("ok")),
+                    "provider_id": pid,
+                    "ok": is_ok,
                     "country": res.get("country") or "",
                     "arr9x": bool(res.get("arr9x")),
                     "assets_ok": bool(res.get("assets_ok", True)),
                     "latency_ms": float(res.get("latency_ms", 9999.0)),
-                    "error": res.get("error"),
+                    "error": err,
                 }
             )
+
+        if slug == "gemini":
+            for c in candidates:
+                if c.get("ok"):
+                    gemini_ok_ips.add(c["ip"])
+                    gemini_ok_providers.add(c["provider_id"])
 
         winner = select_best_candidate(candidates, prefer_country)
         fallbacks = [c for c in candidates if c.get("ok") and (not winner or c["ip"] != winner["ip"])]

@@ -820,5 +820,72 @@ def test_sub_server_two_stage_enqueue_and_process_batch_button(tmp_path, monkeyp
         srv.server_close()
 
 
+def test_qualify_requires_gemini_and_demotes_antigravity_only_promoted(tmp_path):
+    from vpn_core.smartdns_inbox import (
+        import_inbox_text,
+        load_candidates_state,
+        save_candidates_state,
+        sync_promoted_to_providers,
+        update_inbox_lifecycle_from_health,
+    )
+    from vpn_core.smartdns_store import build_default_providers_config, load_json_safe, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+
+    def fake_query(provider, domain):
+        if domain == "example.com":
+            return (["93.184.216.34"], None, 10.0)
+        if "adguard" in provider["endpoint"]:
+            return (["142.250.74.42"], None, 10.0)
+        return (["162.35.51.215"], None, 25.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        if ip == "142.250.74.42":
+            if slug == "gemini":
+                return {"ok": False, "country": "", "arr9x": False, "latency_ms": 20.0, "error": "unsupported_country"}
+            return {"ok": True, "country": "", "arr9x": False, "latency_ms": 15.0, "error": None}
+        return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 90.0, "error": None}
+
+    res = import_inbox_text(
+        tmp_path,
+        raw_text="https://dns.adguard-dns.com/dns-query\nhttps://smart.example/dns-query",
+        crawl=False,
+        query_fn=fake_query,
+        probe_fn=fake_probe,
+    )
+    assert res["promoted_count"] == 1
+    assert res["quarantine_count"] == 1
+
+    st = load_candidates_state(tmp_path)
+    assert st["candidates"]["doh:https://dns.adguard-dns.com/dns-query"]["stage"] == "quarantine"
+    assert st["candidates"]["doh:https://smart.example/dns-query"]["stage"] == "promoted"
+
+    # Legacy promoted entry lacking 'gemini' in categories_ok is excluded by sync and demoted on health update
+    st["candidates"]["doh:https://legacy-antigravity.example/dns-query"] = {
+        "key": "doh:https://legacy-antigravity.example/dns-query",
+        "provider_id": "inbox-doh-legacy",
+        "type": "doh",
+        "endpoint": "https://legacy-antigravity.example/dns-query",
+        "stage": "promoted",
+        "fail_streak": 0,
+        "success_count": 1,
+        "categories_ok": ["antigravity"],
+    }
+    save_candidates_state(tmp_path, st)
+
+    cfg_synced = sync_promoted_to_providers(build_default_providers_config(), st)
+    assert not any(p["endpoint"] == "https://legacy-antigravity.example/dns-query" for p in cfg_synced["providers"])
+
+    update_inbox_lifecycle_from_health(
+        tmp_path,
+        {"inbox-doh-legacy": {"healthy": True, "latency_ms": 12.0}},
+    )
+    st_after = load_candidates_state(tmp_path)
+    assert st_after["candidates"]["doh:https://legacy-antigravity.example/dns-query"]["stage"] == "quarantine"
+    cfg_after = load_json_safe(tmp_path / "smartdns-providers.json")
+    assert not any(p["endpoint"] == "https://legacy-antigravity.example/dns-query" and p.get("enabled") for p in cfg_after["providers"])
+
+
+
 
 
