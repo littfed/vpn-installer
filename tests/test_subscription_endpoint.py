@@ -284,6 +284,39 @@ class TestSubscriptionEndpoint:
             lan_cfg = json.loads(lan_body)
             assert lan_cfg["experimental"]["clash_api"]["external_controller"] == "0.0.0.0:9095"
 
+            # SFI (iOS) UA -> memory-safe iOS profile without clash_api by default
+            status, _, sfi_body = fetch(f"/sub/{active_token}", ua="SFI/1.11.0 (iPhone; iOS 18.2)")
+            assert status == 200
+            sfi_cfg = json.loads(sfi_body)
+            assert sfi_cfg["log"]["level"] == "warn"
+            sfi_tun = [ib for ib in sfi_cfg["inbounds"] if ib.get("type") == "tun"][0]
+            assert "interface_name" not in sfi_tun
+            assert sfi_tun["stack"] == "system"
+            assert sfi_tun["mtu"] == 4064
+            assert sfi_tun["strict_route"] is True
+            assert sfi_tun["platform"]["http_proxy"] == {"enabled": True, "server": "127.0.0.1", "server_port": 20808}
+            assert sfi_cfg["experimental"]["cache_file"] == {"enabled": True, "store_rdrc": True}
+            assert "clash_api" not in sfi_cfg["experimental"]
+
+            # SFI with ?api=1 -> includes clash_api
+            status, _, sfi_api_body = fetch(f"/sub/{active_token}?api=1", ua="SFI/1.11.0 (iPhone; iOS 18.2)")
+            assert status == 200
+            sfi_api_cfg = json.loads(sfi_api_body)
+            assert sfi_api_cfg["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
+
+            # SFM (macOS) UA -> macOS profile with clash_api and cache_file
+            status, _, sfm_body = fetch(f"/sub/{active_token}", ua="SFM/1.11.0 (macOS 15.2)")
+            assert status == 200
+            sfm_cfg = json.loads(sfm_body)
+            assert sfm_cfg["log"]["level"] == "warn"
+            sfm_tun = [ib for ib in sfm_cfg["inbounds"] if ib.get("type") == "tun"][0]
+            assert "interface_name" not in sfm_tun
+            assert sfm_tun["stack"] == "system"
+            assert sfm_tun["mtu"] == 4064
+            assert sfm_tun["strict_route"] is True
+            assert sfm_cfg["experimental"]["cache_file"] == {"enabled": True, "store_rdrc": True}
+            assert sfm_cfg["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
+
             # HTML dashboard contains Clash API / Web Dashboard info
             status, _, html_body = fetch(f"/sub/{active_token}?format=html")
             assert status == 200
@@ -841,6 +874,106 @@ class TestSubscriptionEndpoint:
         assert sub_server.resolve_client_profile("Mozilla/5.0", "text/html,application/xhtml+xml", {}, {}) == {
             "selected_format": "html", "singbox_profile": "default", "is_happ": False
         }
+
+        # Edge cases: empty query lists, unknown format fallback, ?happ=1, and ?format=clash overriding Happ UA
+        assert sub_server.resolve_client_profile("curl/8.0", "", {"format": [], "happ": []}, {}) == {
+            "selected_format": "base64", "singbox_profile": "default", "is_happ": False
+        }
+        assert sub_server.resolve_client_profile("curl/8.0", "", {"format": ["unknown"]}, {}) == {
+            "selected_format": "base64", "singbox_profile": "default", "is_happ": False
+        }
+        assert sub_server.resolve_client_profile("curl/8.0", "", {"happ": ["1"]}, {}) == {
+            "selected_format": "base64", "singbox_profile": "default", "is_happ": True
+        }
+        assert sub_server.resolve_client_profile("Happ/2.0", "", {"format": ["clash"]}, {}) == {
+            "selected_format": "clash", "singbox_profile": "default", "is_happ": False
+        }
+
+    def test_singbox_apple_ios_and_macos_profiles(self):
+        """Test memory-safe ios (SFI) and macos (SFM) profiles in build_singbox_json()."""
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        user = {
+            "name": "apple_tester",
+            "uuid": "abcdef01-2345-6789-abcd-ef0123456789",
+            "password": "secretpassword",
+            "sub_token": "token123",
+        }
+        manifest = {
+            "server": {"domain": "vpn.example.com", "ipv4": "198.51.100.1"},
+            "protocols": {
+                "vless_reality": {"enabled": True, "public_key": "abc", "short_id": "def"},
+                "hysteria2": {"enabled": True},
+            },
+        }
+
+        # 1. iOS (SFI) profile
+        ios_cfg = json.loads(sub_server.build_singbox_json(manifest, user, profile="ios"))
+        assert ios_cfg["log"]["level"] == "warn"
+        ios_tun = [ib for ib in ios_cfg["inbounds"] if ib.get("type") == "tun"][0]
+        assert "interface_name" not in ios_tun
+        assert ios_tun["stack"] == "system"
+        assert ios_tun["mtu"] == 4064
+        assert ios_tun["strict_route"] is True
+        assert ios_tun["platform"]["http_proxy"] == {
+            "enabled": True,
+            "server": "127.0.0.1",
+            "server_port": 20808,
+        }
+        assert ios_cfg["experimental"]["cache_file"] == {"enabled": True, "store_rdrc": True}
+        assert "clash_api" not in ios_cfg["experimental"]
+
+        assert any(
+            r.get("outbound") == "direct"
+            and "captive.apple.com" in r.get("domain", [])
+            and "push.apple.com" in r.get("domain_suffix", [])
+            for r in ios_cfg["route"]["rules"]
+        )
+        assert any(
+            r.get("server") == "dns-direct"
+            and "captive.apple.com" in r.get("domain", [])
+            and "push.apple.com" in r.get("domain_suffix", [])
+            for r in ios_cfg["dns"]["rules"]
+        )
+
+        # 2. iOS profile with lan_access=True, api_port=9095 DOES include clash_api on 0.0.0.0:9095
+        ios_lan_cfg = json.loads(
+            sub_server.build_singbox_json(manifest, user, lan_access=True, api_port=9095, profile="ios")
+        )
+        assert ios_lan_cfg["experimental"]["clash_api"]["external_controller"] == "0.0.0.0:9095"
+        assert ios_lan_cfg["experimental"]["cache_file"] == {"enabled": True, "store_rdrc": True}
+
+        # 3. macOS (SFM) profile
+        mac_cfg = json.loads(sub_server.build_singbox_json(manifest, user, profile="macos"))
+        assert mac_cfg["log"]["level"] == "warn"
+        mac_tun = [ib for ib in mac_cfg["inbounds"] if ib.get("type") == "tun"][0]
+        assert "interface_name" not in mac_tun
+        assert mac_tun["stack"] == "system"
+        assert mac_tun["mtu"] == 4064
+        assert mac_tun["strict_route"] is True
+        assert mac_tun["platform"]["http_proxy"] == {
+            "enabled": True,
+            "server": "127.0.0.1",
+            "server_port": 20808,
+        }
+        assert mac_cfg["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
+        assert mac_cfg["experimental"]["cache_file"] == {"enabled": True, "store_rdrc": True}
+
+        # 4. Default profile unchanged
+        def_cfg = json.loads(sub_server.build_singbox_json(manifest, user))
+        assert def_cfg["log"]["level"] == "info"
+        def_tun = [ib for ib in def_cfg["inbounds"] if ib.get("type") == "tun"][0]
+        assert def_tun["interface_name"] == "sing-tun"
+        assert def_tun["strict_route"] is False
+        assert "platform" not in def_tun
+        assert def_cfg["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
+        assert "cache_file" not in def_cfg["experimental"]
 
 
 

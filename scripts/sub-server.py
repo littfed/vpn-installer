@@ -66,6 +66,9 @@ FORCE_PROXY_DOMAIN_SUFFIXES = (
     "seasonvar.ru",
 )
 
+APPLE_BYPASS_DOMAINS = ("captive.apple.com",)
+APPLE_BYPASS_DOMAIN_SUFFIXES = ("push.apple.com",)
+
 def get_country_flag(country_code):
     if not country_code or len(country_code) != 2:
         return ""
@@ -411,7 +414,7 @@ def get_clash_api_secret(user):
     return hashlib.sha256(f"singbox-api:{uuid}".encode("utf-8")).hexdigest()[:16]
 
 
-def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=9090):
+def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=9090, profile="default", include_api=None):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
@@ -611,9 +614,88 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
         "detour": dns_detour
     }
 
+    is_apple = profile in ("ios", "macos")
+    is_ios = profile == "ios"
+
+    tun_inbound = {
+        "type": "tun",
+        "tag": "tun-in",
+        "address": [
+            "172.19.0.1/30"
+        ],
+        "auto_route": True,
+        "strict_route": True if is_apple else False
+    }
+    if is_apple:
+        tun_inbound["stack"] = "system"
+        tun_inbound["mtu"] = 4064
+        tun_inbound["platform"] = {
+            "http_proxy": {
+                "enabled": True,
+                "server": "127.0.0.1",
+                "server_port": 20808
+            }
+        }
+    else:
+        tun_inbound["interface_name"] = "sing-tun"
+
+    dns_rules = [
+        {
+            "domain_suffix": list(FORCE_PROXY_DOMAIN_SUFFIXES),
+            "server": "dns-remote"
+        },
+        {
+            "rule_set": "geosite-ru",
+            "server": "dns-direct"
+        }
+    ]
+    if is_apple:
+        dns_rules.insert(0, {
+            "domain": list(APPLE_BYPASS_DOMAINS),
+            "domain_suffix": list(APPLE_BYPASS_DOMAIN_SUFFIXES),
+            "server": "dns-direct"
+        })
+
+    route_rules = [
+        {
+            "action": "sniff"
+        },
+        {
+            "protocol": "dns",
+            "action": "hijack-dns"
+        },
+        {
+            "port": 53,
+            "action": "hijack-dns"
+        },
+        {
+            "domain_suffix": list(FORCE_PROXY_DOMAIN_SUFFIXES),
+            "outbound": final_proxy
+        },
+    ]
+    if is_apple:
+        route_rules.append({
+            "domain": list(APPLE_BYPASS_DOMAINS),
+            "domain_suffix": list(APPLE_BYPASS_DOMAIN_SUFFIXES),
+            "outbound": "direct"
+        })
+    route_rules.extend([
+        {
+            "ip_is_private": True,
+            "outbound": "direct"
+        },
+        {
+            "rule_set": [
+                "geosite-ru",
+                "geoip-ru"
+            ],
+            "outbound": "direct"
+        }
+    ])
+
     config = {
         "log": {
-            "level": "info",
+            "level": "warn" if is_apple else "info",
             "timestamp": True
         },
         "dns": {
@@ -626,31 +708,13 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
                     "server": "77.88.8.8"
                 }
             ],
-            "rules": [
-                {
-                    "domain_suffix": list(FORCE_PROXY_DOMAIN_SUFFIXES),
-                    "server": "dns-remote"
-                },
-                {
-                    "rule_set": "geosite-ru",
-                    "server": "dns-direct"
-                }
-            ],
+            "rules": dns_rules,
             "final": "dns-remote",
             "strategy": "prefer_ipv4",
             "reverse_mapping": True
         },
         "inbounds": [
-            {
-                "type": "tun",
-                "tag": "tun-in",
-                "interface_name": "sing-tun",
-                "address": [
-                    "172.19.0.1/30"
-                ],
-                "auto_route": True,
-                "strict_route": False
-            },
+            tun_inbound,
             {
                 "type": "mixed",
                 "tag": "mixed-in",
@@ -681,50 +745,31 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
                     "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ru.srs"
                 }
             ],
-            "rules": [
-                {
-                    "action": "sniff"
-                },
-                {
-                    "protocol": "dns",
-                    "action": "hijack-dns"
-                },
-                {
-                    "port": 53,
-                    "action": "hijack-dns"
-                },
-                {
-                    "domain_suffix": list(FORCE_PROXY_DOMAIN_SUFFIXES),
-                    "outbound": final_proxy
-                },
-                {
-                    "ip_is_private": True,
-                    "outbound": "direct"
-                },
-                {
-                    "rule_set": [
-                        "geosite-ru",
-                        "geoip-ru"
-                    ],
-                    "outbound": "direct"
-                }
-            ],
+            "rules": route_rules,
             "final": final_proxy,
             "auto_detect_interface": True
         }
     }
 
-    secret = get_clash_api_secret(user)
-    listen_ip = "0.0.0.0" if lan_access else "127.0.0.1"
-    try:
-        port_num = int(api_port)
-        if not (1024 <= port_num <= 65535):
-            port_num = 9090
-    except (ValueError, TypeError):
-        port_num = 9090
+    experimental = {}
+    if is_apple:
+        experimental["cache_file"] = {
+            "enabled": True,
+            "store_rdrc": True
+        }
 
-    config["experimental"] = {
-        "clash_api": {
+    include_clash_api = bool(include_api) if include_api is not None else ((not is_ios) or lan_access)
+    if include_clash_api:
+        secret = get_clash_api_secret(user)
+        listen_ip = "0.0.0.0" if lan_access else "127.0.0.1"
+        try:
+            port_num = int(api_port)
+            if not (1024 <= port_num <= 65535):
+                port_num = 9090
+        except (ValueError, TypeError):
+            port_num = 9090
+
+        experimental["clash_api"] = {
             "external_controller": f"{listen_ip}:{port_num}",
             "external_ui": "metacubexd",
             "external_ui_download_url": "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip",
@@ -732,7 +777,9 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
             "secret": secret,
             "default_mode": "rule"
         }
-    }
+
+    if experimental:
+        config["experimental"] = experimental
 
     return json.dumps(config, indent=2, ensure_ascii=False) + "\n"
 
@@ -2524,9 +2571,9 @@ def resolve_client_profile(user_agent: str, accept: str, query: dict, path_flags
     query = query or {}
     path_flags = path_flags or {}
 
-    fmt = query.get("format", [None])[0]
+    fmt = (query.get("format") or [None])[0]
     fmt_lower = fmt.lower() if isinstance(fmt, str) else ""
-    is_happ = "happ" in ua_lower or query.get("happ", [None])[0] == "1"
+    is_happ = "happ" in ua_lower or (query.get("happ") or [None])[0] == "1"
 
     selected_format = "base64"
     singbox_profile = "default"
@@ -2579,6 +2626,9 @@ def resolve_client_profile(user_agent: str, accept: str, query: dict, path_flags
             selected_format = "html"
         else:
             selected_format = "base64"
+
+    if selected_format != "base64":
+        is_happ = False
 
     return {
         "selected_format": selected_format,
@@ -2736,7 +2786,7 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             },
         )
         selected_format = resolved["selected_format"]
-        singbox_profile = resolved["singbox_profile"]  # reserved for Task 2 profile customization
+        singbox_profile = resolved["singbox_profile"]
         is_happ = resolved["is_happ"]
 
         # Host / Base URL for self-referencing links
@@ -2773,9 +2823,13 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             content_type = "application/x-yaml; charset=utf-8"
             filename = "vpn-clash.yaml"
         elif selected_format == "singbox":
-            lan_val = query.get("lan", [None])[0] or query.get("remote", [None])[0]
+            lan_val = (query.get("lan") or [None])[0] or (query.get("remote") or [None])[0]
             lan_access = str(lan_val).lower() in ("1", "true", "yes") if lan_val is not None else False
-            api_port_val = query.get("api_port", [None])[0]
+            api_val = (query.get("api") or [None])[0]
+            explicit_api = True if (api_val is not None and str(api_val).lower() in ("1", "true", "yes")) else None
+            if lan_access:
+                explicit_api = True
+            api_port_val = (query.get("api_port") or [None])[0]
             api_port = 9090
             if api_port_val:
                 try:
@@ -2784,7 +2838,15 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
                         api_port = p
                 except (ValueError, TypeError):
                     pass
-            payload = build_singbox_json(manifest_data, target_user, vpn_dir, lan_access=lan_access, api_port=api_port).encode("utf-8")
+            payload = build_singbox_json(
+                manifest_data,
+                target_user,
+                vpn_dir,
+                lan_access=lan_access,
+                api_port=api_port,
+                profile=singbox_profile,
+                include_api=explicit_api,
+            ).encode("utf-8")
             content_type = "application/json; charset=utf-8"
             filename = "config.json"
         elif selected_format == "awg":
