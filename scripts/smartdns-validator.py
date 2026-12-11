@@ -31,6 +31,14 @@ from vpn_core.smartdns_store import (
     load_json_safe,
     save_json_atomic,
 )
+from vpn_core.smartdns_inbox import (
+    dismiss_unparsed_url,
+    import_inbox_text,
+    load_candidates_state,
+    refresh_watch_urls,
+    save_candidates_state,
+    update_inbox_lifecycle_from_health,
+)
 from vpn_core.transport import NodeTransport, ParamikoNodeTransport
 
 USER_AGENT = (
@@ -626,6 +634,14 @@ def run_check(
         "categories": new_categories,
     }
     save_json_atomic(state_path, new_state, mode=0o644)
+
+    if (vpn_path / "smartdns-candidates.json").is_file():
+        try:
+            update_inbox_lifecycle_from_health(vpn_path, provider_health, cfg)
+            refresh_watch_urls(vpn_path, query_fn=query_provider, probe_fn=probe_category)
+        except Exception:
+            pass
+
     return new_state
 
 
@@ -1081,9 +1097,70 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--sync", action="store_true", help="Sync AdGuardHome.yaml and sing-box config.json to target node(s)")
     parser.add_argument("--node", default=None, help="Explicit target node name or IP for --sync")
     parser.add_argument("--json", action="store_true", help="Print output as JSON")
+    parser.add_argument("--import", dest="do_import", action="store_true", help="Import raw text / URLs into SmartDNS Inbox")
+    parser.add_argument("--file", dest="import_file", default=None, help="Path to text/HTML file for --import")
+    parser.add_argument("--url", dest="import_urls", action="append", default=[], help="Source URL to crawl/import (repeatable)")
+    parser.add_argument("--text", dest="import_text", default=None, help="Inline text for --import")
+    parser.add_argument("--watch", action="store_true", help="Add successful open URLs to periodic watch_urls")
+    parser.add_argument("--no-crawl", action="store_true", help="Do not crawl generic URLs during --import")
+    parser.add_argument("--max-urls", type=int, default=5, help="Max generic URLs to crawl per --import")
+    parser.add_argument("--clear-unparsed", default=None, help="Dismiss a URL from unparsed_urls")
+    parser.add_argument("positional_text", nargs="?", default=None, help="Optional inline text for --import")
     args = parser.parse_args(argv)
 
     vpn_dir = Path(args.vpn_dir)
+
+    if args.clear_unparsed:
+        cstate = load_candidates_state(vpn_dir)
+        cleared = dismiss_unparsed_url(cstate, args.clear_unparsed)
+        if cleared:
+            save_candidates_state(vpn_dir, cstate)
+        if args.json:
+            print(json.dumps({"cleared": cleared, "url": args.clear_unparsed}, indent=2, ensure_ascii=False))
+        else:
+            status_lbl = "Cleared" if cleared else "Not found"
+            print(f"{status_lbl}: {args.clear_unparsed}")
+        return 0
+
+    if args.do_import:
+        parts: List[str] = []
+        if args.import_text:
+            parts.append(args.import_text)
+        if args.positional_text:
+            parts.append(args.positional_text)
+        if args.import_file:
+            parts.append(Path(args.import_file).read_text(encoding="utf-8", errors="replace"))
+        if not parts and not args.import_urls and not sys.stdin.isatty():
+            parts.append(sys.stdin.read())
+        summary = import_inbox_text(
+            vpn_dir,
+            raw_text="\n".join(parts),
+            urls=args.import_urls,
+            watch=args.watch,
+            crawl=not args.no_crawl,
+            max_urls=args.max_urls,
+            query_fn=query_provider,
+            probe_fn=probe_category,
+        )
+        if args.json:
+            print(json.dumps({"import": summary}, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"SmartDNS Inbox import: discovered={summary['discovered_count']} "
+                f"promoted={summary['promoted_count']} quarantine={summary['quarantine_count']} "
+                f"rejected={summary['rejected_count']}"
+            )
+            for item in summary["processed"]:
+                print(
+                    f"  - [{item['stage']}] {item['type']}:{item['endpoint']} "
+                    f"country={item.get('country') or '-'} err={item.get('error') or 'none'}"
+                )
+            if summary["unparsed_urls"]:
+                print("\nUnparsed / Blocked URLs (requires manual copy-paste):")
+                for u in summary["unparsed_urls"]:
+                    print(f"  ! {u['url']} ({u['reason']}: {u.get('detail', '')})")
+        return 0
+
     cfg = load_json_safe(vpn_dir / "smartdns-providers.json", default=build_default_providers_config())
 
     do_check = args.check or (not args.check and not args.sync)

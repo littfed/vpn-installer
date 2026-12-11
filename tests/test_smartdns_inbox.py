@@ -309,3 +309,63 @@ def test_anti_poisoning_wildcard_hijack_and_lifecycle_transitions(tmp_path):
     assert any(u["url"] == "https://watch-blocked.example/dns" for u in st_after["unparsed_urls"])
     assert not any(w["url"] == "https://watch-blocked.example/dns" for w in st_after["watch_urls"])
 
+
+def test_validator_cli_import_clear_unparsed_and_run_check_lifecycle(tmp_path, capsys):
+    import importlib.util
+    from unittest.mock import patch
+    from vpn_core.smartdns_inbox import load_candidates_state
+    from vpn_core.smartdns_store import build_default_providers_config, load_json_safe, save_json_atomic
+
+    spec = importlib.util.spec_from_file_location("smartdns_validator", REPO_ROOT / "scripts" / "smartdns-validator.py")
+    val = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(val)
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+    inp_file = tmp_path / "forum_paste.txt"
+    inp_file.write_text(
+        "Check https://community-dns.example/dns-query and https://4pda.to/forum/index.php?showtopic=1117490",
+        encoding="utf-8",
+    )
+
+    def fake_query(prov, dom):
+        if dom == "example.com":
+            return (["93.184.216.34"], None, 15.0)
+        return (["162.35.51.215"], None, 25.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 60.0, "error": None}
+
+    def fake_crawl(url, **kwargs):
+        return {"status": "unparsed", "reason": "challenge_skipped", "http_status": 403, "detail": "CF", "candidates": []}
+
+    with patch.object(val, "query_provider", side_effect=fake_query), patch.object(
+        val, "probe_category", side_effect=fake_probe
+    ), patch("vpn_core.smartdns_inbox.crawl_open_url", side_effect=fake_crawl):
+        rc = val.main(["--vpn-dir", str(tmp_path), "--import", "--file", str(inp_file), "--json"])
+        assert rc == 0
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["import"]["promoted_count"] == 1
+    assert out["import"]["unparsed_urls"][0]["url"] == "https://4pda.to/forum/index.php?showtopic=1117490"
+
+    # Verify --clear-unparsed
+    rc_clr = val.main(["--vpn-dir", str(tmp_path), "--clear-unparsed", "https://4pda.to/forum/index.php?showtopic=1117490", "--json"])
+    assert rc_clr == 0
+    clr_out = json.loads(capsys.readouterr().out)
+    assert clr_out["cleared"] is True
+    assert load_candidates_state(tmp_path)["unparsed_urls"] == []
+
+    # Verify run_check updates inbox provider fail_streak and disables after 3 failures
+    cfg = load_json_safe(tmp_path / "smartdns-providers.json")
+    inbox_prov = next(p for p in cfg["providers"] if p.get("source") == "inbox")
+    with patch.object(val, "query_provider", return_value=([], "timed out", 5000.0)), patch.object(
+        val, "probe_tls_port", return_value=(False, 5000.0)
+    ):
+        for _ in range(3):
+            val.run_check(tmp_path)
+
+    cfg_after = load_json_safe(tmp_path / "smartdns-providers.json")
+    inbox_after = next(p for p in cfg_after["providers"] if p["id"] == inbox_prov["id"])
+    assert inbox_after["enabled"] is False
+
+
