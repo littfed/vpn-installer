@@ -1,10 +1,12 @@
 """Configuration, domain catalog, and atomic state storage for self-hosted SmartDNS."""
 
+import copy
 import ipaddress
 import json
 import os
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 
 DOMESTIC_SUFFIXES = (
     ".ru",
@@ -170,34 +172,53 @@ def build_default_providers_config() -> Dict[str, Any]:
     }
 
 
-def load_json_safe(path: Path, default: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Load a JSON object from path, returning a copy of default on failure or non-dict data."""
-    fallback = dict(default) if default is not None else {}
+def _normalize_domain(domain: str) -> str:
+    """Normalize a DNS domain name by trimming whitespace, trailing dots, and casing."""
+    if not isinstance(domain, str):
+        return ""
+    return domain.strip().rstrip(".").lower()
+
+
+def load_json_safe(
+    path: Union[str, Path],
+    default: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Load a JSON object from path, returning a deep copy of default on failure or non-dict data."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else fallback
+        if isinstance(data, dict):
+            return data
     except Exception:
-        return fallback
+        pass
+    return copy.deepcopy(default) if default is not None else {}
 
 
-def save_json_atomic(path: Path, data: Dict[str, Any], mode: int = 0o644) -> None:
+def save_json_atomic(path: Union[str, Path], data: Dict[str, Any], mode: int = 0o644) -> None:
     """Atomically write JSON data to path with the given file permissions."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}"
+    tmp_path: Optional[Path] = None
     try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.tmp.",
+            delete=False,
+        ) as f:
+            tmp_path = Path(f.name)
             json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
         os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)
     except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink()
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         raise
 
 
-def is_valid_public_ipv4(ip_str: str) -> bool:
+def is_valid_public_ipv4(ip_str: Any) -> bool:
     """Return True if ip_str is a global, non-multicast IPv4 address."""
     if not isinstance(ip_str, str):
         return False
@@ -211,9 +232,11 @@ def is_valid_public_ipv4(ip_str: str) -> bool:
 def build_domain_category_index(providers_cfg: Dict[str, Any]) -> Dict[str, str]:
     """Build a normalized domain-to-category-slug lookup index from providers config."""
     index: Dict[str, str] = {}
-    for slug, cat in providers_cfg.get("categories", {}).items():
-        for dom in cat.get("domains", []):
-            norm = dom.strip().rstrip(".").lower()
+    categories = providers_cfg.get("categories") or {}
+    for slug, cat in categories.items():
+        domains = (cat or {}).get("domains") or []
+        for dom in domains:
+            norm = _normalize_domain(dom)
             if norm and norm not in index:
                 index[norm] = slug
     return index
@@ -225,7 +248,7 @@ def lookup_domain_override(
     state: Dict[str, Any],
 ) -> Tuple[Optional[str], Optional[str]]:
     """Resolve qname to (active_ip, category_slug) via suffix match if healthy or stale."""
-    norm = qname.strip().rstrip(".").lower()
+    norm = _normalize_domain(qname)
     if not norm:
         return None, None
     parts = norm.split(".")
@@ -237,7 +260,7 @@ def lookup_domain_override(
             break
     if not matched_slug:
         return None, None
-    cat_state = state.get("categories", {}).get(matched_slug, {})
+    cat_state = (state.get("categories") or {}).get(matched_slug) or {}
     if cat_state.get("status") not in ("healthy", "stale"):
         return None, None
     active_ip = cat_state.get("active_ip")
@@ -248,7 +271,7 @@ def lookup_domain_override(
 
 def is_domestic_domain(qname: str) -> bool:
     """Return True if qname matches a domestic Russian domain suffix."""
-    norm = qname.strip().rstrip(".").lower()
+    norm = _normalize_domain(qname)
     if not norm:
         return False
     for suffix in DOMESTIC_SUFFIXES:
