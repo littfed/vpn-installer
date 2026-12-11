@@ -312,9 +312,11 @@ def probe_gemini(ip: str, timeout: float = 6.0) -> Dict[str, Any]:
         return {"ok": False, "country": "", "arr9x": False, "latency_ms": latency_ms, "error": "unsupported_country"}
 
     country = ""
-    m_country = re.search(r'"vXmutd"\s*:\s*"([A-Za-z]{2})"', body)
+    m_country = re.search(r'"vXmutd"\s*:\s*"((?:[^"\\]|\\.)*)"', body)
     if m_country:
-        country = m_country.group(1).upper()
+        m_cc = re.search(r'(?:^|["\\])([A-Za-z]{2})(?:$|["\\,])', m_country.group(1))
+        if m_cc:
+            country = m_cc.group(1).upper()
 
     arr9x = False
     m_arr = re.search(r'"ARR9x"\s*:\s*(true|false|1|0|"[^"]*")', body, re.IGNORECASE)

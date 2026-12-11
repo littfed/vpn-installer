@@ -320,3 +320,26 @@ def test_run_check_writes_atomic_state_with_mocked_probes(tmp_path):
     saved = json.loads((tmp_path / "smartdns-state.json").read_text(encoding="utf-8"))
     assert saved["categories"]["gemini"]["active_ip"] == "162.35.51.215"
 
+
+def test_probe_gemini_parses_wiz_array_format_and_rejects_ru():
+    wiz_nl = r'{"jA5b":"","vXmutd":"%.@.\"NL\",\"ZZ\",\"xsd/5Q\u003d\u003d\"]","ARR9x":true}'
+    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_nl, 95.0)):
+        res_nl = val.probe_gemini("143.20.64.55")
+    assert res_nl["ok"] is True
+    assert res_nl["country"] == "NL"
+    assert res_nl["arr9x"] is True
+
+    wiz_direct = '{"vXmutd":"US","ARR9x":true}'
+    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_direct, 80.0)):
+        res_us = val.probe_gemini("162.35.51.215")
+    assert res_us["ok"] is True
+    assert res_us["country"] == "US"
+
+    wiz_ru = r'{"vXmutd":"%.@.\"RU\",\"ZZ\"]","ARR9x":false}'
+    with patch.object(val, "_tls_http_get", return_value=(200, {}, wiz_ru, 40.0)):
+        res_ru = val.probe_gemini("46.21.83.253")
+    assert res_ru["ok"] is False
+    assert res_ru["country"] == "RU"
+    assert res_ru["error"] == "blocked_country:RU"
+
+
