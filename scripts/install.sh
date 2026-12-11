@@ -971,7 +971,7 @@ setup_tls_certificates() {
         log_info "Generating initial self-signed TLS certificates for Hysteria 2..."
         mkdir -p "$VPN_DIR/certs"
         local subj_val="/CN=vpn-installer-node"
-        if [[ -n "$MSYSTEM" || "$OSTYPE" == "msys" ]]; then
+        if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == "msys" ]]; then
             subj_val="//CN=vpn-installer-node"
         fi
         if command -v openssl >/dev/null 2>&1; then
