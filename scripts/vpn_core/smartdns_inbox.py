@@ -52,8 +52,14 @@ _DOT_HOSTPORT_RE = re.compile(r"(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.
 _IPV4_PORT_RE = re.compile(r"\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?\b")
 _SKIP_STATIC_EXTS = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg",
-    ".css", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".zip", ".exe",
+    ".css", ".js", ".mjs", ".map", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".zip", ".exe",
 )
+_NOISE_CRAWL_HOSTS: Set[str] = {
+    "www.w3.org", "w3.org", "schema.org", "xmlns.com", "ogp.me",
+    "fonts.googleapis.com", "fonts.gstatic.com", "ajax.googleapis.com",
+    "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com",
+    "mc.yandex.ru", "yandex.ru", "yastatic.net",
+}
 
 
 def candidate_key(ptype: str, endpoint: str) -> str:
@@ -142,7 +148,7 @@ def parse_candidates_from_text(
             if "/dns-query" in path_lower or path_lower.endswith("/resolve") or "/resolve?" in raw.lower():
                 if scheme == "https":
                     _add_cand("doh", raw)
-            elif not path_lower.endswith(_SKIP_STATIC_EXTS):
+            elif not path_lower.endswith(_SKIP_STATIC_EXTS) and host not in _NOISE_CRAWL_HOSTS:
                 if raw not in seen_urls:
                     seen_urls.add(raw)
                     crawl_urls.append(raw)

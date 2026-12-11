@@ -2365,11 +2365,15 @@ def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
     <p style="color:#94a3b8;font-size:14px;">Вставьте текст постов (4PDA / Telegram / сайты) или ссылку на открытый список. Защищённые Cloudflare-страницы попадут в список для ручной проверки.</p>
     {report_html}
     <div class="card">
-      <form method="POST" action="{action_url}">
+      <form method="POST" action="{action_url}" enctype="multipart/form-data">
         <input type="hidden" name="action" value="import">
         <div style="margin-bottom:10px;">
-          <label style="display:block;font-size:13px;margin-bottom:6px;">Текст постов / списки DNS / DoH / DoT / IP:</label>
-          <textarea name="raw_text" rows="7" placeholder="https://free.pereval.top/dns-query&#10;153.80.200.170&#10;https://..."></textarea>
+          <label style="display:block;font-size:13px;margin-bottom:6px;">Текст постов / HTML-код страницы (до 10 МБ):</label>
+          <textarea name="raw_text" rows="7" placeholder="https://free.pereval.top/dns-query&#10;153.80.200.170&#10;или вставьте HTML-код страницы..."></textarea>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="display:block;font-size:13px;margin-bottom:6px;">Или выберите сохранённый .html / .txt файл страницы:</label>
+          <input type="file" name="html_file" accept=".html,.htm,.txt,text/html,text/plain" style="color:#cbd5e1;font-size:13px;">
         </div>
         <div style="margin-bottom:10px;">
           <label style="display:block;font-size:13px;margin-bottom:6px;">Или URL открытой страницы со списком:</label>
@@ -2400,6 +2404,31 @@ def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
 </body>
 </html>
 """
+
+
+MAX_INBOX_POST_BYTES = 10 * 1024 * 1024  # 10 MB for full forum HTML pages
+
+
+def _parse_inbox_post_form(content_type_hdr: str, raw_bytes: bytes) -> dict:
+    """Parse application/x-www-form-urlencoded or multipart/form-data POST body without deprecated cgi module."""
+    ctype = (content_type_hdr or "").strip()
+    if "multipart/form-data" in ctype.lower():
+        from email.parser import BytesParser
+        from email.policy import default as email_default_policy
+
+        msg_bytes = f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + raw_bytes
+        msg = BytesParser(policy=email_default_policy).parsebytes(msg_bytes)
+        fields = {}
+        if msg.is_multipart():
+            for part in msg.iter_parts():
+                cd_name = part.get_param("name", header="content-disposition")
+                if not cd_name:
+                    continue
+                payload_bytes = part.get_payload(decode=True) or b""
+                text_val = payload_bytes.decode("utf-8", errors="replace")
+                fields.setdefault(cd_name, []).append(text_val)
+        return fields
+    return parse_qs(raw_bytes.decode("utf-8", errors="replace"), keep_blank_values=True)
 
 
 class SubscriptionHandler(BaseHTTPRequestHandler):
@@ -2756,15 +2785,15 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.BAD_REQUEST)
             self.end_headers()
             return
-        if clen > 262144:
+        if clen > MAX_INBOX_POST_BYTES:
             self.send_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
             self.wfile.write(b"Payload Too Large\n")
             return
 
-        raw_body = self.rfile.read(clen).decode("utf-8", errors="replace")
-        form = parse_qs(raw_body, keep_blank_values=True)
+        raw_bytes = self.rfile.read(clen)
+        form = _parse_inbox_post_form(self.headers.get("Content-Type", ""), raw_bytes)
         action = (form.get("action") or ["import"])[0]
 
         if action == "dismiss_url":
@@ -2778,11 +2807,13 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             return
 
         raw_text = (form.get("raw_text") or [""])[0]
+        file_text = (form.get("html_file") or [""])[0]
+        combined_text = "\n".join(x for x in (raw_text, file_text) if x)
         source_url = (form.get("source_url") or [""])[0].strip()
         watch_flag = (form.get("watch_url") or [""])[0] in ("1", "true", "on", "yes")
         report = inbox.import_inbox_text(
             self.server.vpn_dir,
-            raw_text=raw_text,
+            raw_text=combined_text,
             urls=[source_url] if source_url else None,
             watch=watch_flag,
             crawl=True,

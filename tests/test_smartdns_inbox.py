@@ -422,16 +422,20 @@ def test_sub_server_smartdns_inbox_admin_get_post_and_dismiss(tmp_path):
         st_get, _, html_get = _req(f"/sub/smartdns-inbox/{admin_tok}")
         assert st_get == 200
         assert '<form method="POST"' in html_get
+        assert 'enctype="multipart/form-data"' in html_get
         assert "SmartDNS Inbox" in html_get
 
-        # Oversized POST -> 413
-        st_big, _, _ = _req(
-            f"/sub/smartdns-inbox/{admin_tok}",
-            method="POST",
-            data=b"x=" + b"a" * 270000,
-            extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        assert st_big == 413
+        # Oversized POST (>10MB) -> 413
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", f"/sub/smartdns-inbox/{admin_tok}")
+        conn.putheader("Host", "zzz.littfed.ru")
+        conn.putheader("Content-Type", "application/x-www-form-urlencoded")
+        conn.putheader("Content-Length", str(10 * 1024 * 1024 + 64))
+        conn.endheaders()
+        resp_big = conn.getresponse()
+        assert resp_big.status == 413
+        conn.close()
 
         def fake_query(prov, dom):
             if dom == "example.com":
@@ -482,6 +486,38 @@ def test_sub_server_smartdns_inbox_admin_get_post_and_dismiss(tmp_path):
         assert st_dis == 303
         assert hdr_dis.get("Location") == f"/sub/smartdns-inbox/{admin_tok}"
         assert load_candidates_state(tmp_path)["unparsed_urls"] == []
+
+        # Multipart upload (large HTML file > 256 KB + w3.org/js noise filtered out)
+        boundary = "----TestBoundary777"
+        large_html = (
+            '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml">'
+            '<script src="https://cdn.example/app.js"></script>'
+            '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+            + ("<div>noise</div>" * 25000)
+            + '<a href="https://html-upload.example/dns-query">doh</a></html>'
+        )
+        mp_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="action"\r\n\r\nimport\r\n'
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="html_file"; filename="page.html"\r\n'
+            "Content-Type: text/html\r\n\r\n"
+            f"{large_html}\r\n"
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
+        with patch.object(sub, "_smartdns_query_fn", side_effect=fake_query), patch.object(
+            sub, "_smartdns_probe_fn", side_effect=fake_probe
+        ), patch("vpn_core.smartdns_inbox.crawl_open_url", side_effect=fake_crawl):
+            st_mp, _, html_mp = _req(
+                f"/sub/smartdns-inbox/{admin_tok}",
+                method="POST",
+                data=mp_body,
+                extra_headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+        assert st_mp == 200
+        assert "https://html-upload.example/dns-query" in html_mp
+        assert "w3.org" not in html_mp
+        assert "app.js" not in html_mp
     finally:
         server.shutdown()
         server.server_close()
