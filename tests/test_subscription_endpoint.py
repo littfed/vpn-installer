@@ -1029,6 +1029,93 @@ class TestSubscriptionEndpoint:
         assert "domain:captive.apple.com" in happ_routing["DirectSites"]
         assert "domain:push.apple.com" in happ_routing["DirectSites"]
 
+    def test_geo_asset_endpoint_and_singbox_base_url(self, tmp_path, monkeypatch):
+        """Test /sub/geo/<filename> cache/302-fallback endpoint and sing-box base_url rule_set wiring."""
+        import http.client
+        import importlib.util
+        import socket
+
+        sub_server_path = REPO_ROOT / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        vpn_dir = tmp_path / "vpn"
+        geo_cache = vpn_dir / "geo-cache"
+        geo_cache.mkdir(parents=True)
+        seeded_bytes = b"\x00MRS_TEST_BYTES_1234\xff"
+        (geo_cache / "geosite-ru.mrs").write_bytes(seeded_bytes)
+
+        # Find an unused local port to simulate unreachable upstream CDN
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+
+        unreachable_url = f"http://127.0.0.1:{dead_port}/geoip-ru.srs"
+        monkeypatch.setitem(sub_server.GEO_ASSET_SOURCES, "geoip-ru.srs", unreachable_url)
+
+        httpd = sub_server.SubServer(("127.0.0.1", 0), sub_server.SubscriptionHandler, str(vpn_dir))
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. Pre-seeded cache hit -> 200 OK, Cache-Control, exact bytes
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/sub/geo/geosite-ru.mrs")
+            resp = conn.getresponse()
+            body = resp.read()
+            assert resp.status == 200
+            assert resp.getheader("Cache-Control") == "public, max-age=3600"
+            assert body == seeded_bytes
+            conn.close()
+
+            # 2. Unknown / traversal paths -> 404
+            for bad_path in ("/sub/geo/../etc/passwd", "/sub/geo/evil.exe", "/sub/geo/unknown.mrs"):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", bad_path)
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 404, f"Expected 404 for {bad_path}, got {resp.status}"
+                conn.close()
+
+            # 3. Unit get_or_fetch_geo_asset() offline fallback & HTTP 302 redirect on cache miss
+            data, fallback_url = sub_server.get_or_fetch_geo_asset(str(vpn_dir), "geoip-ru.srs")
+            assert data is None
+            assert fallback_url == unreachable_url
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/sub/geo/geoip-ru.srs")
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 302
+            assert resp.getheader("Location") == unreachable_url
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 4. build_singbox_json rule_set URL wiring
+        manifest = {
+            "server": {"ipv4": "198.51.100.1", "domain": "vpn.example.com"},
+            "protocols": {
+                "vless_reality": {"enabled": True, "port": 443, "sni": "gateway.icloud.com", "public_key": "pbk1", "short_id": "01"},
+            },
+        }
+        user = {"name": "alice", "uuid": "11111111-2222-3333-4444-555555555555", "password": "pwd"}
+
+        ios_cfg = json.loads(
+            sub_server.build_singbox_json(manifest, user, profile="ios", base_url="https://sub.example.com/sub/tok")
+        )
+        ios_rs = {rs["tag"]: rs["url"] for rs in ios_cfg["route"]["rule_set"]}
+        assert ios_rs["geosite-ru"] == "https://sub.example.com/sub/geo/geosite-category-ru.srs"
+        assert ios_rs["geoip-ru"] == "https://sub.example.com/sub/geo/geoip-ru.srs"
+
+        def_cfg = json.loads(sub_server.build_singbox_json(manifest, user))
+        def_rs = {rs["tag"]: rs["url"] for rs in def_cfg["route"]["rule_set"]}
+        assert "raw.githubusercontent.com" in def_rs["geosite-ru"]
+        assert "raw.githubusercontent.com" in def_rs["geoip-ru"]
+
+
 
 
 

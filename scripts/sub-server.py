@@ -91,6 +91,54 @@ def resolve_geo_asset_url(filename, base_url=""):
             return f"{scheme}://{parsed.netloc}/sub/geo/{filename}"
     return fallback
 
+
+def get_or_fetch_geo_asset(vpn_dir, filename, ttl_seconds=86400):
+    """Return cached geo asset bytes or fetch atomically from upstream; return (bytes_or_none, fallback_url)."""
+    if filename not in GEO_ASSET_SOURCES:
+        return None, None
+    upstream_url = GEO_ASSET_SOURCES[filename]
+    if not vpn_dir:
+        return None, upstream_url
+
+    cache_dir = os.path.join(vpn_dir, "geo-cache")
+    cache_path = os.path.join(cache_dir, filename)
+    now = time.time()
+
+    if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0:
+        age = now - os.path.getmtime(cache_path)
+        if age < ttl_seconds:
+            try:
+                with open(cache_path, "rb") as f:
+                    return f.read(), upstream_url
+            except Exception:
+                pass
+
+    try:
+        import threading
+        from urllib.request import Request, urlopen
+        req = Request(upstream_url, headers={"User-Agent": "vpn-installer-geo-cache/1.0"})
+        with urlopen(req, timeout=5) as resp:
+            if getattr(resp, "status", 200) == 200:
+                data = resp.read()
+                if data:
+                    os.makedirs(cache_dir, exist_ok=True)
+                    tmp_path = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    with open(tmp_path, "wb") as tf:
+                        tf.write(data)
+                    os.replace(tmp_path, cache_path)
+                    return data, upstream_url
+    except Exception:
+        pass
+
+    if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0:
+        try:
+            with open(cache_path, "rb") as f:
+                return f.read(), upstream_url
+        except Exception:
+            pass
+
+    return None, upstream_url
+
 def get_country_flag(country_code):
     if not country_code or len(country_code) != 2:
         return ""
@@ -492,7 +540,7 @@ def get_clash_api_secret(user):
     return hashlib.sha256(f"singbox-api:{uuid}".encode("utf-8")).hexdigest()[:16]
 
 
-def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=9090, profile="default", include_api=None):
+def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=9090, profile="default", include_api=None, base_url=""):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
@@ -771,6 +819,13 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
         }
     ])
 
+    if is_apple or base_url:
+        geosite_srs_url = resolve_geo_asset_url("geosite-category-ru.srs", base_url)
+        geoip_srs_url = resolve_geo_asset_url("geoip-ru.srs", base_url)
+    else:
+        geosite_srs_url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ru.srs"
+        geoip_srs_url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ru.srs"
+
     config = {
         "log": {
             "level": "warn" if is_apple else "info",
@@ -814,13 +869,13 @@ def build_singbox_json(manifest, user, vpn_dir=None, lan_access=False, api_port=
                     "tag": "geosite-ru",
                     "type": "remote",
                     "format": "binary",
-                    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ru.srs"
+                    "url": geosite_srs_url
                 },
                 {
                     "tag": "geoip-ru",
                     "type": "remote",
                     "format": "binary",
-                    "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ru.srs"
+                    "url": geoip_srs_url
                 }
             ],
             "rules": route_rules,
@@ -2757,6 +2812,33 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             self.wfile.write(js_data)
             return
 
+        # Self-hosted GeoIP / GeoSite / .srs / .mrs rule asset cache
+        m_geo = re.match(r"^/sub/geo/([a-zA-Z0-9_.-]+)$", path)
+        if m_geo:
+            geo_name = m_geo.group(1)
+            if geo_name not in GEO_ASSET_SOURCES:
+                self.send_response(HTTPStatus.NOT_FOUND)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(b"Not Found\n")
+                return
+            geo_bytes, fallback_url = get_or_fetch_geo_asset(self.server.vpn_dir, geo_name)
+            if geo_bytes is not None:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(geo_bytes)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(geo_bytes)
+                return
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", fallback_url)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+
         # Protected SmartDNS Inbox admin page
         m_inbox = re.match(r"^/sub/smartdns-inbox/([a-zA-Z0-9_-]+)$", path)
         if m_inbox:
@@ -2928,6 +3010,7 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
                 api_port=api_port,
                 profile=singbox_profile,
                 include_api=explicit_api,
+                base_url=base_url,
             ).encode("utf-8")
             content_type = "application/json; charset=utf-8"
             filename = "config.json"
