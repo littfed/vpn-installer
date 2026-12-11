@@ -251,8 +251,8 @@ class TestSubscriptionEndpoint:
             status, _, _ = fetch(f"/sub/{inactive_token}")
             assert status == 404, f"Expected 404 for suspended user, got {status}"
 
-            # 3. Clash.Meta / clash-verge / ClashX UA -> Clash YAML
-            for clash_ua in ["Clash.Meta/v1.18.0", "clash-verge/1.3.8", "ClashX/1.9.0"]:
+            # 3. Clash.Meta / clash-verge / ClashX / Karing UA -> Clash YAML
+            for clash_ua in ["Clash.Meta/v1.18.0", "clash-verge/1.3.8", "ClashX/1.9.0", "Karing/1.0"]:
                 status, headers, body = fetch(f"/sub/{active_token}", ua=clash_ua)
                 assert status == 200, f"Expected 200 for UA '{clash_ua}', got {status}"
                 expected_title = "base64:" + base64.b64encode(b"VPN - alice").decode("ascii")
@@ -264,6 +264,8 @@ class TestSubscriptionEndpoint:
                 assert "url-test" in body, f"YAML missing 'url-test' for {clash_ua}"
                 assert "fallback" in body, f"YAML missing 'fallback' for {clash_ua}"
                 assert "select" in body, f"YAML missing 'select' for {clash_ua}"
+                assert "geox-url:" in body, f"YAML missing 'geox-url:' for {clash_ua}"
+                assert "rule-providers:" in body, f"YAML missing 'rule-providers:' for {clash_ua}"
                 assert "11111111-2222-3333-4444-555555555555" in body
                 assert "alice_hy2_password" in body
 
@@ -974,6 +976,58 @@ class TestSubscriptionEndpoint:
         assert "platform" not in def_tun
         assert def_cfg["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:9090"
         assert "cache_file" not in def_cfg["experimental"]
+
+    def test_clash_yaml_geox_mrs_dns_and_apple_bypass(self):
+        """Test Clash/Mihomo YAML includes geox-url, .mrs rule-providers, split DNS, and Apple bypass."""
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        manifest = {
+            "server": {"ipv4": "198.51.100.1", "domain": "vpn.example.com"},
+            "protocols": {
+                "vless_reality": {"enabled": True, "port": 443, "sni": "gateway.icloud.com", "public_key": "pbk1", "short_id": "01"},
+                "hysteria2": {"enabled": True, "port": 443, "obfs_password": "obfs"},
+            },
+        }
+        user = {"name": "alice", "uuid": "11111111-2222-3333-4444-555555555555", "password": "pwd"}
+
+        yaml_cdn = sub_server.build_clash_yaml(manifest, user)
+        assert "geodata-mode: true" in yaml_cdn
+        assert "geox-url:" in yaml_cdn
+        assert "geoip:" in yaml_cdn and "geosite:" in yaml_cdn and "mmdb:" in yaml_cdn
+        assert "rule-providers:" in yaml_cdn
+        assert "format: mrs" in yaml_cdn
+        assert "geosite-ru:" in yaml_cdn
+        assert "geoip-ru:" in yaml_cdn
+        assert "RULE-SET,geosite-ru,DIRECT" in yaml_cdn
+        assert "RULE-SET,geoip-ru,DIRECT" in yaml_cdn
+        assert "DOMAIN,captive.apple.com,DIRECT" in yaml_cdn
+        assert "DOMAIN-SUFFIX,push.apple.com,DIRECT" in yaml_cdn
+        assert "nameserver-policy:" in yaml_cdn
+        assert "https://dns.yandex.ru/dns-query" in yaml_cdn
+        assert "AUTO-FASTEST" in yaml_cdn and "FALLBACK" in yaml_cdn and "PROXY" in yaml_cdn
+
+        # Public base_url switches geo/rule-provider URLs to self-hosted /sub/geo/...
+        yaml_self = sub_server.build_clash_yaml(manifest, user, base_url="https://sub.example.com/sub/tok123")
+        assert "https://sub.example.com/sub/geo/geoip-lite.dat" in yaml_self
+        assert "https://sub.example.com/sub/geo/geosite.dat" in yaml_self
+        assert "https://sub.example.com/sub/geo/country-lite.mmdb" in yaml_self
+        assert "https://sub.example.com/sub/geo/geosite-ru.mrs" in yaml_self
+        assert "https://sub.example.com/sub/geo/geoip-ru.mrs" in yaml_self
+
+        # Shadowrocket & Happ include Apple bypasses and RU fallback
+        sr_conf = sub_server.build_shadowrocket_conf(manifest, user, base_url="https://sub.example.com/sub/tok123")
+        assert "push.apple.com" in sr_conf
+        assert "GEOIP,RU,DIRECT" in sr_conf
+
+        happ_routing = sub_server.build_happ_routing_json()
+        assert "domain:captive.apple.com" in happ_routing["DirectSites"]
+        assert "domain:push.apple.com" in happ_routing["DirectSites"]
 
 
 

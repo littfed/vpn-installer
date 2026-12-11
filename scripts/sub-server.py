@@ -69,6 +69,28 @@ FORCE_PROXY_DOMAIN_SUFFIXES = (
 APPLE_BYPASS_DOMAINS = ("captive.apple.com",)
 APPLE_BYPASS_DOMAIN_SUFFIXES = ("push.apple.com",)
 
+GEO_ASSET_SOURCES = {
+    "geosite-category-ru.srs": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ru.srs",
+    "geoip-ru.srs": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/ru.srs",
+    "geosite-ru.mrs": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ru.mrs",
+    "geoip-ru.mrs": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/ru.mrs",
+    "geoip-lite.dat": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat",
+    "geosite.dat": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+    "country-lite.mmdb": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb",
+}
+
+
+def resolve_geo_asset_url(filename, base_url=""):
+    """Return self-hosted /sub/geo/<filename> when base_url has a public host, else upstream CDN URL."""
+    fallback = GEO_ASSET_SOURCES[filename]
+    if base_url:
+        parsed = urlparse(base_url)
+        host = (parsed.hostname or "").lower()
+        if host and host not in ("127.0.0.1", "localhost", "::1"):
+            scheme = parsed.scheme or "https"
+            return f"{scheme}://{parsed.netloc}/sub/geo/{filename}"
+    return fallback
+
 def get_country_flag(country_code):
     if not country_code or len(country_code) != 2:
         return ""
@@ -238,7 +260,7 @@ def get_nodes(manifest, vpn_dir=None, user=None):
     return nodes
 
 
-def build_clash_yaml(manifest, user, vpn_dir=None):
+def build_clash_yaml(manifest, user, vpn_dir=None, base_url=""):
     username = user.get("name", "user")
     uuid = user.get("uuid", "")
     password = user.get("password", "")
@@ -364,6 +386,20 @@ def build_clash_yaml(manifest, user, vpn_dir=None):
     select_entries = "\n".join([f'      - "{p}"' for p in fallback_pool])
 
     force_proxy_rules = "\n".join(f"  - DOMAIN-SUFFIX,{d},PROXY" for d in FORCE_PROXY_DOMAIN_SUFFIXES)
+    apple_bypass_rules = "\n".join(
+        [f"  - DOMAIN,{d},DIRECT" for d in APPLE_BYPASS_DOMAINS]
+        + [f"  - DOMAIN-SUFFIX,{d},DIRECT" for d in APPLE_BYPASS_DOMAIN_SUFFIXES]
+    )
+    apple_fake_ip_entries = "\n".join(
+        [f'    - "{d}"' for d in APPLE_BYPASS_DOMAINS]
+        + [f'    - "*.{d}"' for d in APPLE_BYPASS_DOMAIN_SUFFIXES]
+    )
+
+    geoip_url = resolve_geo_asset_url("geoip-lite.dat", base_url)
+    geosite_url = resolve_geo_asset_url("geosite.dat", base_url)
+    mmdb_url = resolve_geo_asset_url("country-lite.mmdb", base_url)
+    geosite_ru_mrs_url = resolve_geo_asset_url("geosite-ru.mrs", base_url)
+    geoip_ru_mrs_url = resolve_geo_asset_url("geoip-ru.mrs", base_url)
 
     yaml_text = f"""# vpn-installer adaptive subscription - Clash.Meta / Mihomo
 port: 7890
@@ -372,6 +408,31 @@ allow-lan: false
 mode: rule
 log-level: info
 unified-delay: true
+geodata-mode: true
+geox-url:
+  geoip: "{geoip_url}"
+  geosite: "{geosite_url}"
+  mmdb: "{mmdb_url}"
+
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+{apple_fake_ip_entries}
+    - "+.ru"
+    - "+.xn--p1ai"
+  default-nameserver:
+    - 77.88.8.8
+    - 1.1.1.1
+  nameserver:
+    - https://1.1.1.1/dns-query
+    - https://dns.quad9.net/dns-query
+  nameserver-policy:
+    "+.ru": https://dns.yandex.ru/dns-query
+    "+.xn--p1ai": https://dns.yandex.ru/dns-query
 
 proxies:
 {proxies_yaml}
@@ -399,11 +460,28 @@ proxy-groups:
       - "FALLBACK"
 {select_entries}
 
+rule-providers:
+  geosite-ru:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "{geosite_ru_mrs_url}"
+    path: ./ruleset/geosite-ru.mrs
+    interval: 86400
+  geoip-ru:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: "{geoip_ru_mrs_url}"
+    path: ./ruleset/geoip-ru.mrs
+    interval: 86400
+
 rules:
   - GEOIP,private,DIRECT,no-resolve
+{apple_bypass_rules}
 {force_proxy_rules}
-  - GEOSITE,ru,DIRECT
-  - GEOIP,ru,DIRECT
+  - RULE-SET,geosite-ru,DIRECT
+  - RULE-SET,geoip-ru,DIRECT
   - MATCH,PROXY
 """
     return yaml_text.strip() + "\n"
@@ -1197,6 +1275,7 @@ Fallback = fallback, {proxy_names_csv}, url=http://cp.cloudflare.com/generate_20
 PROXY = select, Auto-Fastest, Fallback, {proxy_names_csv}"""
 
     sr_force_proxy = "\n".join(f"DOMAIN-SUFFIX,{d},PROXY" for d in FORCE_PROXY_DOMAIN_SUFFIXES)
+    sr_apple_bypass = "\n".join(f"DOMAIN-SUFFIX,{d},DIRECT" for d in APPLE_BYPASS_DOMAIN_SUFFIXES)
 
     return f"""# NAME: Gemini Hybrid SmartDNS Profile for Shadowrocket
 # AUTHOR: vpn-installer
@@ -1204,7 +1283,7 @@ PROXY = select, Auto-Fastest, Fallback, {proxy_names_csv}"""
 
 [General]
 bypass-system = true
-skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local, captive.apple.com
+skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local, captive.apple.com, push.apple.com, *.push.apple.com
 bypass-tun = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 255.255.255.255/32
 dns-server = quic://dns11.quad9.net, tls://common.dot.dns.yandex.net
 fallback-dns-server = system
@@ -1220,10 +1299,12 @@ DST-PORT,22,DIRECT
 DST-PORT,465,DIRECT
 DST-PORT,587,DIRECT
 DST-PORT,25,DIRECT
+{sr_apple_bypass}
 {sr_force_proxy}
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/YOUTUBE.list,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/GOOGLE.list,PROXY
 RULE-SET,https://raw.githubusercontent.com/zeklop/shadowrocket-configs/main/RUSSIA.list,DIRECT
+GEOIP,RU,DIRECT
 DOMAIN-SUFFIX,ru,DIRECT
 FINAL,PROXY
 
@@ -2149,6 +2230,7 @@ def build_happ_routing_json():
             "domain:vk.com",
             "domain:2gis.com",
             "domain:habr.com",
+            *(f"domain:{d}" for d in APPLE_BYPASS_DOMAINS + APPLE_BYPASS_DOMAIN_SUFFIXES),
             "geosite:private"
         ],
         "DirectIp": [
@@ -2819,7 +2901,7 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             content_type = "text/plain; charset=utf-8"
             filename = "gemini.conf"
         elif selected_format == "clash":
-            payload = build_clash_yaml(manifest_data, target_user, vpn_dir).encode("utf-8")
+            payload = build_clash_yaml(manifest_data, target_user, vpn_dir, base_url=base_url).encode("utf-8")
             content_type = "application/x-yaml; charset=utf-8"
             filename = "vpn-clash.yaml"
         elif selected_format == "singbox":
