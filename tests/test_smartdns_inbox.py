@@ -369,3 +369,184 @@ def test_validator_cli_import_clear_unparsed_and_run_check_lifecycle(tmp_path, c
     assert inbox_after["enabled"] is False
 
 
+def test_sub_server_smartdns_inbox_admin_get_post_and_dismiss(tmp_path):
+    import importlib.util
+    import threading
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from unittest.mock import patch
+    from vpn_core.smartdns_inbox import ensure_inbox_auth_token, load_candidates_state
+    from vpn_core.smartdns_store import build_default_providers_config, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"server": {"domain": "zzz.littfed.ru", "ipv4": "82.146.63.67"}}),
+        encoding="utf-8",
+    )
+    admin_tok = ensure_inbox_auth_token(tmp_path)
+
+    sub_path = REPO_ROOT / "scripts" / "sub-server.py"
+    spec = importlib.util.spec_from_file_location("sub_server", sub_path)
+    sub = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sub)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), sub.SubscriptionHandler)
+    server.vpn_dir = str(tmp_path)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect())
+
+    def _req(path: str, method: str = "GET", data: bytes = None, extra_headers=None):
+        hdrs = {"Host": "zzz.littfed.ru"}
+        if extra_headers:
+            hdrs.update(extra_headers)
+        r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with opener.open(r, timeout=5.0) as resp:
+                return resp.status, dict(resp.headers), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read().decode("utf-8", errors="replace")
+
+    try:
+        st_bad, _, _ = _req("/sub/smartdns-inbox/wrong_token")
+        assert st_bad == 404
+
+        st_get, _, html_get = _req(f"/sub/smartdns-inbox/{admin_tok}")
+        assert st_get == 200
+        assert '<form method="POST"' in html_get
+        assert "SmartDNS Inbox" in html_get
+
+        # Oversized POST -> 413
+        st_big, _, _ = _req(
+            f"/sub/smartdns-inbox/{admin_tok}",
+            method="POST",
+            data=b"x=" + b"a" * 270000,
+            extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert st_big == 413
+
+        def fake_query(prov, dom):
+            if dom == "example.com":
+                return (["93.184.216.34"], None, 15.0)
+            return (["162.35.51.215"], None, 25.0)
+
+        def fake_probe(slug, ip, probe_domain=""):
+            return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 55.0, "error": None}
+
+        def fake_crawl(url, **kwargs):
+            return {"status": "unparsed", "reason": "challenge_skipped", "http_status": 403, "detail": "CF", "candidates": []}
+
+        form_body = urllib.parse.urlencode(
+            {
+                "action": "import",
+                "raw_text": "https://web-good.example/dns-query\nhttps://4pda.to/forum/index.php?showtopic=1117490&st=2600",
+                "source_url": "",
+            }
+        ).encode("utf-8")
+
+        with patch.object(sub, "_smartdns_query_fn", side_effect=fake_query), patch.object(
+            sub, "_smartdns_probe_fn", side_effect=fake_probe
+        ), patch("vpn_core.smartdns_inbox.crawl_open_url", side_effect=fake_crawl):
+            st_post, _, html_post = _req(
+                f"/sub/smartdns-inbox/{admin_tok}",
+                method="POST",
+                data=form_body,
+                extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        assert st_post == 200
+        assert "https://web-good.example/dns-query" in html_post
+        assert "https://4pda.to/forum/index.php?showtopic=1117490&amp;st=2600" in html_post
+        assert "Ссылки для ручной проверки" in html_post
+
+        # Dismiss unparsed URL -> 303 redirect and URL removed
+        dismiss_body = urllib.parse.urlencode(
+            {
+                "action": "dismiss_url",
+                "url": "https://4pda.to/forum/index.php?showtopic=1117490&st=2600",
+            }
+        ).encode("utf-8")
+        st_dis, hdr_dis, _ = _req(
+            f"/sub/smartdns-inbox/{admin_tok}",
+            method="POST",
+            data=dismiss_body,
+            extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert st_dis == 303
+        assert hdr_dis.get("Location") == f"/sub/smartdns-inbox/{admin_tok}"
+        assert load_candidates_state(tmp_path)["unparsed_urls"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_vpn_cli_smartdns_inbox_commands(tmp_path):
+    import subprocess
+    from vpn_core.smartdns_store import build_default_providers_config, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"server": {"domain": "zzz.littfed.ru", "ipv4": "82.146.63.67"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "smartdns-state.json").write_text(
+        json.dumps({"updated_at": "2026-12-11T14:00:00+00:00", "providers": {}, "categories": {}}),
+        encoding="utf-8",
+    )
+    env = {"VPN_DIR": str(tmp_path), "PATH": "/usr/local/bin:/usr/bin:/bin"}
+
+    res_url = subprocess.run(
+        ["bash", str(REPO_ROOT / "bin" / "vpn"), "smartdns", "inbox-url"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "https://zzz.littfed.ru/sub/smartdns-inbox/" in res_url.stdout
+    assert (tmp_path / "smartdns-inbox-auth.json").is_file()
+
+    res_imp = subprocess.run(
+        ["bash", str(REPO_ROOT / "bin" / "vpn"), "smartdns", "import", "--no-crawl"],
+        input="Check https://4pda.to/forum/index.php?showtopic=1117490&st=2600\n",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Unparsed / Blocked URLs" in res_imp.stdout
+    assert "https://4pda.to/forum/index.php?showtopic=1117490&st=2600" in res_imp.stdout
+
+    res_st = subprocess.run(
+        ["bash", str(REPO_ROOT / "bin" / "vpn"), "smartdns", "status"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Inbox Candidates:" in res_st.stdout
+    assert "Unparsed URLs (1):" in res_st.stdout
+
+    res_clr = subprocess.run(
+        [
+            "bash",
+            str(REPO_ROOT / "bin" / "vpn"),
+            "smartdns",
+            "inbox-clear-url",
+            "https://4pda.to/forum/index.php?showtopic=1117490&st=2600",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Cleared:" in res_clr.stdout
+
+
+

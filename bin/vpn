@@ -52,7 +52,7 @@ Available Commands:
   clients [args]           Show active connected clients, nodes, and protocols
   image [action]           Check Docker image versions and freshness (check, fleet)
   adguard [action]         Manage AdGuard Home & DoH service (show, url, status, restart)
-  smartdns [action]        Manage self-hosted SmartDNS pool (status, check, sync)
+  smartdns [action]        Manage SmartDNS pool & inbox (status, check, sync, import, inbox-url, inbox-clear-url)
   torrent [action]         Manage BitTorrent traffic policy (allow, block, status)
   test-leak                Run diagnostic audit for IP, DNS, WebRTC, and WARP leaks
   test remote [args]       Run synthetic E2E latency test via Clash API (Multi-Target)
@@ -2862,6 +2862,20 @@ for pid, p in (data.get('providers') or {}).items():
 print('\nCategories:')
 for slug, c in (data.get('categories') or {}).items():
     print(f\"  - {slug:<14} status={c.get('status')} ip={c.get('active_ip')} country={c.get('detected_country')} lat={c.get('latency_ms')}ms\")
+cand_file = vpn_dir / 'smartdns-candidates.json'
+if cand_file.is_file():
+    cdata = json.loads(cand_file.read_text(encoding='utf-8'))
+    counts = {'promoted': 0, 'quarantine': 0, 'rejected': 0, 'pruned': 0}
+    for c in (cdata.get('candidates') or {}).values():
+        st = c.get('stage', 'quarantine')
+        counts[st] = counts.get(st, 0) + 1
+    watches = cdata.get('watch_urls') or []
+    unparsed = cdata.get('unparsed_urls') or []
+    print(f\"\nInbox Candidates: promoted={counts['promoted']} quarantine={counts['quarantine']} rejected={counts['rejected']} pruned={counts['pruned']} watch_urls={len(watches)}\")
+    if unparsed:
+        print(f'Unparsed URLs ({len(unparsed)}):')
+        for u in unparsed:
+            print(f\"  ! {u.get('url')} ({u.get('reason')})\")
 " "$VPN_DIR"
             ;;
         check)
@@ -2870,8 +2884,35 @@ for slug, c in (data.get('categories') or {}).items():
         sync)
             run_python "$validator_script" --vpn-dir "$VPN_DIR" --sync "$@"
             ;;
+        import)
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --import "$@"
+            ;;
+        inbox-url)
+            run_python -c "
+import os, sys
+from pathlib import Path
+vpn_dir = Path(os.environ.get('VPN_DIR', sys.argv[1]))
+scripts_dir = str(Path(sys.argv[2]))
+if scripts_dir not in sys.path:
+    sys.path.insert(0, scripts_dir)
+from vpn_core.smartdns_inbox import ensure_inbox_auth_token
+from vpn_core.smartdns_store import load_json_safe
+tok = ensure_inbox_auth_token(vpn_dir)
+manifest = load_json_safe(vpn_dir / 'manifest.json')
+host = (manifest.get('server') or {}).get('domain') or (manifest.get('server') or {}).get('ipv4') or 'zzz.littfed.ru'
+print(f'https://{host}/sub/smartdns-inbox/{tok}')
+" "$VPN_DIR" "$(dirname "$validator_script")"
+            ;;
+        inbox-clear-url)
+            local target_url="${1:-}"
+            if [[ -z "$target_url" ]]; then
+                echo "Usage: vpn smartdns inbox-clear-url <url>" >&2
+                return 1
+            fi
+            run_python "$validator_script" --vpn-dir "$VPN_DIR" --clear-unparsed "$target_url"
+            ;;
         *)
-            echo "Usage: vpn smartdns [status|check|sync [--node <name>]]" >&2
+            echo "Usage: vpn smartdns [status|check|sync|import|inbox-url|inbox-clear-url]" >&2
             return 1
             ;;
     esac

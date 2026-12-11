@@ -2231,6 +2231,176 @@ def build_base64_uris(manifest, user, vpn_dir=None, is_happ=False):
     return base64.b64encode(raw_text.encode("utf-8")).decode("utf-8") + "\n"
 
 
+def _load_smartdns_inbox_mod():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from vpn_core import smartdns_inbox
+    return smartdns_inbox
+
+
+_VALIDATOR_MOD_CACHE = None
+
+
+def _get_validator_mod():
+    global _VALIDATOR_MOD_CACHE
+    if _VALIDATOR_MOD_CACHE is None:
+        import importlib.util
+        val_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smartdns-validator.py")
+        spec = importlib.util.spec_from_file_location("smartdns_validator", val_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _VALIDATOR_MOD_CACHE = mod
+    return _VALIDATOR_MOD_CACHE
+
+
+def _smartdns_query_fn(provider, domain):
+    return _get_validator_mod().query_provider(provider, domain)
+
+
+def _smartdns_probe_fn(slug, ip, probe_domain=""):
+    return _get_validator_mod().probe_category(slug, ip, probe_domain=probe_domain)
+
+
+def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
+    inbox = _load_smartdns_inbox_mod()
+    state = inbox.load_candidates_state(vpn_dir)
+    unparsed = state.get("unparsed_urls") or []
+    cands = list((state.get("candidates") or {}).values())
+    cands.sort(key=lambda c: (0 if c.get("stage") == "promoted" else 1, c.get("key", "")))
+    watches = state.get("watch_urls") or []
+
+    counts = {"promoted": 0, "quarantine": 0, "rejected": 0, "pruned": 0}
+    for c in cands:
+        st = c.get("stage", "quarantine")
+        counts[st] = counts.get(st, 0) + 1
+
+    action_url = f"/sub/smartdns-inbox/{html.escape(admin_token)}"
+
+    report_html = ""
+    if isinstance(import_report, dict):
+        items_li = []
+        for p in import_report.get("processed") or []:
+            items_li.append(
+                f"<li><code>{html.escape(str(p.get('type', '')))}:{html.escape(str(p.get('endpoint', '')))}</code> "
+                f"→ <strong>{html.escape(str(p.get('stage', '')))}</strong> "
+                f"({html.escape(str(p.get('country') or '-'))}) {html.escape(str(p.get('error') or ''))}</li>"
+            )
+        report_html = (
+            f'<div class="card" style="border-left:4px solid #10b981;margin-bottom:18px;">'
+            f'<div><strong>Результат импорта:</strong> найдено {import_report.get("discovered_count", 0)}, '
+            f'принято (promoted): <strong>{import_report.get("promoted_count", 0)}</strong>, '
+            f'карантин: {import_report.get("quarantine_count", 0)}, '
+            f'отклонено: {import_report.get("rejected_count", 0)}</div>'
+            f'<ul style="margin:8px 0 0 18px;font-size:13px;">{"".join(items_li)}</ul>'
+            f'</div>'
+        )
+
+    unparsed_rows = []
+    for item in unparsed:
+        raw_u = str(item.get("url", ""))
+        esc_u = html.escape(raw_u)
+        reason = html.escape(str(item.get("reason", "")))
+        detail = html.escape(str(item.get("detail", "")))
+        safe_href = esc_u if raw_u.startswith(("http://", "https://")) else "#"
+        unparsed_rows.append(
+            f'<tr>'
+            f'<td style="word-break:break-all;"><a href="{safe_href}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;">{esc_u}</a></td>'
+            f'<td><code>{reason}</code><div style="font-size:11px;color:#94a3b8;">{detail}</div></td>'
+            f'<td style="white-space:nowrap;">'
+            f'<form method="POST" action="{action_url}" style="margin:0;">'
+            f'<input type="hidden" name="action" value="dismiss_url">'
+            f'<input type="hidden" name="url" value="{esc_u}">'
+            f'<button type="submit" class="btn btn-outline">Скрыть / Готово</button>'
+            f'</form></td></tr>'
+        )
+    unparsed_section = (
+        '<p style="color:#94a3b8;font-size:13px;">Нет неразобранных ссылок.</p>'
+        if not unparsed_rows
+        else f'<table><thead><tr><th>URL (открыть вручную)</th><th>Причина</th><th></th></tr></thead><tbody>{"".join(unparsed_rows)}</tbody></table>'
+    )
+
+    cand_rows = []
+    for c in cands[:200]:
+        cand_rows.append(
+            f'<tr>'
+            f'<td><strong>{html.escape(str(c.get("stage", "")))}</strong></td>'
+            f'<td><code>{html.escape(str(c.get("type", "")))}</code></td>'
+            f'<td style="word-break:break-all;"><code>{html.escape(str(c.get("endpoint", "")))}</code></td>'
+            f'<td>{html.escape(str(c.get("detected_country") or "-"))}</td>'
+            f'<td>{html.escape(",".join(c.get("categories_ok") or []) or "-")}</td>'
+            f'<td>{int(c.get("fail_streak", 0))}</td>'
+            f'<td style="font-size:12px;color:#94a3b8;">{html.escape(str(c.get("last_error") or ""))}</td>'
+            f'</tr>'
+        )
+
+    watch_items = "".join(
+        f'<li><code>{html.escape(str(w.get("url", "")))}</code> (fails={int(w.get("fail_streak", 0))})</li>'
+        for w in watches
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SmartDNS Inbox Admin</title>
+  <style>
+    body {{ background:#090d16; color:#f1f5f9; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:24px; }}
+    .wrap {{ max-width:980px; margin:0 auto; }}
+    .card {{ background:#121a2d; border:1px solid #1e2b45; border-radius:12px; padding:18px; margin-bottom:18px; }}
+    textarea, input[type="url"] {{ width:100%; box-sizing:border-box; background:#0b1120; color:#f8fafc; border:1px solid #283756; border-radius:8px; padding:10px; font-family:monospace; font-size:13px; }}
+    .btn {{ cursor:pointer; border-radius:8px; padding:8px 14px; font-weight:600; font-size:13px; border:none; }}
+    .btn-primary {{ background:#38bdf8; color:#090d16; }}
+    .btn-outline {{ background:transparent; color:#cbd5e1; border:1px solid #334155; }}
+    table {{ width:100%; border-collapse:collapse; font-size:13px; }}
+    th, td {{ text-align:left; padding:8px; border-bottom:1px solid #1e2b45; vertical-align:top; }}
+    code {{ color:#38bdf8; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1 style="margin-top:0;">📥 SmartDNS Inbox & Discovery</h1>
+    <p style="color:#94a3b8;font-size:14px;">Вставьте текст постов (4PDA / Telegram / сайты) или ссылку на открытый список. Защищённые Cloudflare-страницы попадут в список для ручной проверки.</p>
+    {report_html}
+    <div class="card">
+      <form method="POST" action="{action_url}">
+        <input type="hidden" name="action" value="import">
+        <div style="margin-bottom:10px;">
+          <label style="display:block;font-size:13px;margin-bottom:6px;">Текст постов / списки DNS / DoH / DoT / IP:</label>
+          <textarea name="raw_text" rows="7" placeholder="https://free.pereval.top/dns-query&#10;153.80.200.170&#10;https://..."></textarea>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="display:block;font-size:13px;margin-bottom:6px;">Или URL открытой страницы со списком:</label>
+          <input type="url" name="source_url" placeholder="https://...">
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:12px;">
+          <input type="checkbox" name="watch_url" value="1">
+          <span>Добавить успешный URL в периодический мониторинг (раз в час)</span>
+        </label>
+        <button type="submit" class="btn btn-primary">🔍 Распарсить и проверить</button>
+      </form>
+    </div>
+
+    <div class="card" style="border-left:4px solid #f59e0b;">
+      <h2 style="margin-top:0;font-size:17px;">⚠️ Ссылки для ручной проверки (не удалось спарсить: {len(unparsed)})</h2>
+      {unparsed_section}
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0;font-size:17px;">Пул кандидатов (promoted: {counts['promoted']}, quarantine: {counts['quarantine']}, rejected: {counts['rejected']}, pruned: {counts['pruned']})</h2>
+      <table>
+        <thead><tr><th>Stage</th><th>Type</th><th>Endpoint</th><th>Country</th><th>AI OK</th><th>Fails</th><th>Note</th></tr></thead>
+        <tbody>{''.join(cand_rows) or '<tr><td colspan="7" style="color:#94a3b8;">Пока нет кандидатов из inbox.</td></tr>'}</tbody>
+      </table>
+      {f'<div style="margin-top:12px;font-size:13px;"><strong>Watch URLs ({len(watches)}):</strong><ul>{watch_items}</ul></div>' if watches else ''}
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+
 class SubscriptionHandler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
@@ -2267,6 +2437,26 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=3600")
             self.end_headers()
             self.wfile.write(js_data)
+            return
+
+        # Protected SmartDNS Inbox admin page
+        m_inbox = re.match(r"^/sub/smartdns-inbox/([a-zA-Z0-9_-]+)$", path)
+        if m_inbox:
+            adm_token = m_inbox.group(1)
+            inbox = _load_smartdns_inbox_mod()
+            if not inbox.verify_inbox_token(self.server.vpn_dir, adm_token):
+                self.send_response(HTTPStatus.NOT_FOUND)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"Not Found\n")
+                return
+            payload = build_smartdns_inbox_html(self.server.vpn_dir, adm_token).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
             return
 
         path_format_tg = False
@@ -2537,11 +2727,85 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/")
+        m_inbox = re.match(r"^/sub/smartdns-inbox/([a-zA-Z0-9_-]+)$", path)
+        if not m_inbox:
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"Not Found\n")
+            return
+
+        adm_token = m_inbox.group(1)
+        inbox = _load_smartdns_inbox_mod()
+        if not inbox.verify_inbox_token(self.server.vpn_dir, adm_token):
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"Not Found\n")
+            return
+
+        try:
+            clen = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            clen = -1
+        if clen < 0:
+            self.send_response(HTTPStatus.BAD_REQUEST)
+            self.end_headers()
+            return
+        if clen > 262144:
+            self.send_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"Payload Too Large\n")
+            return
+
+        raw_body = self.rfile.read(clen).decode("utf-8", errors="replace")
+        form = parse_qs(raw_body, keep_blank_values=True)
+        action = (form.get("action") or ["import"])[0]
+
+        if action == "dismiss_url":
+            target_url = (form.get("url") or [""])[0]
+            cstate = inbox.load_candidates_state(self.server.vpn_dir)
+            if inbox.dismiss_unparsed_url(cstate, target_url):
+                inbox.save_candidates_state(self.server.vpn_dir, cstate)
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", f"/sub/smartdns-inbox/{adm_token}")
+            self.end_headers()
+            return
+
+        raw_text = (form.get("raw_text") or [""])[0]
+        source_url = (form.get("source_url") or [""])[0].strip()
+        watch_flag = (form.get("watch_url") or [""])[0] in ("1", "true", "on", "yes")
+        report = inbox.import_inbox_text(
+            self.server.vpn_dir,
+            raw_text=raw_text,
+            urls=[source_url] if source_url else None,
+            watch=watch_flag,
+            crawl=True,
+            source_origin="web_inbox",
+            query_fn=_smartdns_query_fn,
+            probe_fn=_smartdns_probe_fn,
+        )
+        payload = build_smartdns_inbox_html(self.server.vpn_dir, adm_token, import_report=report).encode("utf-8")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
 
 class SubServer(HTTPServer):
     def __init__(self, server_address, RequestHandlerClass, vpn_dir):
         super().__init__(server_address, RequestHandlerClass)
         self.vpn_dir = vpn_dir
+        try:
+            _load_smartdns_inbox_mod().ensure_inbox_auth_token(vpn_dir)
+        except Exception:
+            pass
 
 
 def main():
