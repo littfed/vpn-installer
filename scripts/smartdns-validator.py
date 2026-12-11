@@ -33,8 +33,10 @@ from vpn_core.smartdns_store import (
 )
 from vpn_core.smartdns_inbox import (
     dismiss_unparsed_url,
+    enqueue_inbox_text,
     import_inbox_text,
     load_candidates_state,
+    process_inbox_batch,
     refresh_watch_urls,
     save_candidates_state,
     update_inbox_lifecycle_from_health,
@@ -649,6 +651,13 @@ def run_check(
         try:
             update_inbox_lifecycle_from_health(vpn_path, provider_health, cfg)
             refresh_watch_urls(vpn_path, query_fn=query_provider, probe_fn=probe_category)
+            process_inbox_batch(
+                vpn_path,
+                max_candidates=10,
+                max_crawl_urls=3,
+                query_fn=query_provider,
+                probe_fn=probe_category,
+            )
         except Exception:
             pass
 
@@ -1113,7 +1122,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--text", dest="import_text", default=None, help="Inline text for --import")
     parser.add_argument("--watch", action="store_true", help="Add successful open URLs to periodic watch_urls")
     parser.add_argument("--no-crawl", action="store_true", help="Do not crawl generic URLs during --import")
-    parser.add_argument("--max-urls", type=int, default=5, help="Max generic URLs to crawl per --import")
+    parser.add_argument("--max-urls", type=int, default=3, help="Max generic URLs to crawl per batch")
+    parser.add_argument("--queue-only", action="store_true", help="Only enqueue candidates/URLs as pending without network checks")
+    parser.add_argument("--process-batch", action="store_true", help="Process one incremental batch of pending URLs and candidates")
+    parser.add_argument("--batch-size", type=int, default=10, help="Max pending candidates to qualify per batch")
     parser.add_argument("--clear-unparsed", default=None, help="Dismiss a URL from unparsed_urls")
     parser.add_argument("positional_text", nargs="?", default=None, help="Optional inline text for --import")
     args = parser.parse_args(argv)
@@ -1132,6 +1144,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"{status_lbl}: {args.clear_unparsed}")
         return 0
 
+    if args.process_batch:
+        summary = process_inbox_batch(
+            vpn_dir,
+            max_candidates=args.batch_size,
+            max_crawl_urls=args.max_urls,
+            query_fn=query_provider,
+            probe_fn=probe_category,
+        )
+        if args.json:
+            print(json.dumps({"batch": summary}, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"SmartDNS Inbox batch: checked={summary['candidates_checked']} "
+                f"promoted={summary['promoted_count']} quarantine={summary['quarantine_count']} "
+                f"rejected={summary['rejected_count']} remaining_pending={summary['remaining_pending']} "
+                f"remaining_crawl={summary['remaining_crawl']}"
+            )
+            for item in summary["processed"]:
+                print(
+                    f"  - [{item['stage']}] {item['type']}:{item['endpoint']} "
+                    f"country={item.get('country') or '-'} err={item.get('error') or 'none'}"
+                )
+            if summary["unparsed_urls"]:
+                print("\nUnparsed / Blocked URLs (requires manual copy-paste):")
+                for u in summary["unparsed_urls"]:
+                    print(f"  ! {u['url']} ({u['reason']}: {u.get('detail', '')})")
+        return 0
+
     if args.do_import:
         parts: List[str] = []
         if args.import_text:
@@ -1142,6 +1182,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parts.append(Path(args.import_file).read_text(encoding="utf-8", errors="replace"))
         if not parts and not args.import_urls and not sys.stdin.isatty():
             parts.append(sys.stdin.read())
+        if args.queue_only:
+            enq = enqueue_inbox_text(
+                vpn_dir,
+                raw_text="\n".join(parts),
+                urls=args.import_urls,
+                watch=args.watch,
+                crawl=not args.no_crawl,
+            )
+            if args.json:
+                print(json.dumps({"enqueue": enq}, indent=2, ensure_ascii=False))
+            else:
+                print(
+                    f"SmartDNS Inbox queued: added_candidates={enq['added_candidates']} "
+                    f"dup_candidates={enq['duplicate_candidates']} "
+                    f"added_urls={enq['added_crawl_urls']} "
+                    f"pending_total={enq['pending_total']} "
+                    f"crawl_pending_total={enq['crawl_pending_total']}"
+                )
+            return 0
         summary = import_inbox_text(
             vpn_dir,
             raw_text="\n".join(parts),
@@ -1149,6 +1208,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             watch=args.watch,
             crawl=not args.no_crawl,
             max_urls=args.max_urls,
+            max_candidates=args.batch_size,
             query_fn=query_provider,
             probe_fn=probe_category,
         )
@@ -1158,7 +1218,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(
                 f"SmartDNS Inbox import: discovered={summary['discovered_count']} "
                 f"promoted={summary['promoted_count']} quarantine={summary['quarantine_count']} "
-                f"rejected={summary['rejected_count']}"
+                f"rejected={summary['rejected_count']} remaining_pending={summary.get('remaining_pending', 0)} "
+                f"remaining_crawl={summary.get('remaining_crawl', 0)}"
             )
             for item in summary["processed"]:
                 print(

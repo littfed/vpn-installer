@@ -607,4 +607,218 @@ def test_vpn_cli_smartdns_inbox_commands(tmp_path):
     assert "Cleared:" in res_clr.stdout
 
 
+def test_two_stage_pending_queue_dedup_and_batched_processing(tmp_path):
+    from vpn_core.smartdns_inbox import (
+        enqueue_inbox_text,
+        load_candidates_state,
+        process_inbox_batch,
+    )
+    from vpn_core.smartdns_store import build_default_providers_config, load_json_safe, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+
+    # Paste 15 unique DoH endpoints + 2 crawl URLs + duplicates (zero network calls!)
+    lines = [f"https://dns{i}.example/dns-query" for i in range(15)]
+    lines.append("https://dns0.example/dns-query")  # duplicate in same input
+    lines.append("https://openlist.example/list.txt")
+    lines.append("https://blocked.example/4pda")
+    enq1 = enqueue_inbox_text(tmp_path, raw_text="\n".join(lines), crawl=True)
+    assert enq1["added_candidates"] == 15
+    assert enq1["added_crawl_urls"] == 2
+    assert enq1["pending_total"] == 15
+    assert enq1["crawl_pending_total"] == 2
+
+    # Second paste with overlap -> existing ones skipped cleanly as duplicates
+    enq2 = enqueue_inbox_text(
+        tmp_path,
+        raw_text="https://dns0.example/dns-query\nhttps://dns15.example/dns-query\nhttps://openlist.example/list.txt",
+        crawl=True,
+    )
+    assert enq2["added_candidates"] == 1
+    assert enq2["duplicate_candidates"] == 1
+    assert enq2["added_crawl_urls"] == 0
+    assert enq2["duplicate_crawl_urls"] == 1
+    assert enq2["pending_total"] == 16
+
+    # Process batch 1: max 10 candidates, max 1 crawl URL
+    def fake_crawl(url: str):
+        if "openlist" in url:
+            return {"status": "ok", "candidates": [{"type": "udp", "endpoint": "153.80.200.171:53"}]}
+        return {"status": "unparsed", "reason": "challenge_skipped", "http_status": 403, "detail": "CF", "candidates": []}
+
+    def fake_query(prov, dom):
+        if dom == "example.com":
+            return (["93.184.216.34"], None, 15.0)
+        return (["162.35.51.215"], None, 25.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        return {"ok": True, "country": "US", "arr9x": True, "latency_ms": 50.0, "error": None}
+
+    b1 = process_inbox_batch(
+        tmp_path,
+        max_candidates=10,
+        max_crawl_urls=1,
+        query_fn=fake_query,
+        probe_fn=fake_probe,
+        crawler_fn=fake_crawl,
+    )
+    assert b1["crawled_done"] == 1
+    assert b1["candidates_checked"] == 10
+    assert b1["promoted_count"] == 10
+    # 16 initial + 1 extracted from openlist - 10 checked = 7 remaining pending!
+    assert b1["remaining_pending"] == 7
+    assert b1["remaining_crawl"] == 1
+
+    # Process batch 2: remaining 7 candidates + remaining 1 crawl URL
+    b2 = process_inbox_batch(
+        tmp_path,
+        max_candidates=10,
+        max_crawl_urls=3,
+        query_fn=fake_query,
+        probe_fn=fake_probe,
+        crawler_fn=fake_crawl,
+    )
+    assert b2["crawled_done"] == 1
+    assert b2["candidates_checked"] == 7
+    assert b2["remaining_pending"] == 0
+    assert b2["remaining_crawl"] == 0
+    st = load_candidates_state(tmp_path)
+    assert len(st["unparsed_urls"]) == 1
+    assert st["unparsed_urls"][0]["url"] == "https://blocked.example/4pda"
+
+    cfg = load_json_safe(tmp_path / "smartdns-providers.json")
+    assert len([p for p in cfg["providers"] if p.get("source") == "inbox"]) == 17
+
+
+def test_validator_queue_only_process_batch_and_run_check_draining(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("smartdns_validator", REPO_ROOT / "scripts" / "smartdns-validator.py")
+    val = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(val)
+    from vpn_core.smartdns_inbox import load_candidates_state
+    from vpn_core.smartdns_store import build_default_providers_config, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+
+    def fake_query(prov, dom):
+        if dom == "example.com":
+            return (["93.184.216.34"], None, 10.0)
+        return (["162.35.51.215"], None, 20.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        return {"ok": True, "country": "NL", "arr9x": True, "assets_ok": True, "latency_ms": 40.0, "error": None}
+
+    monkeypatch.setattr(val, "query_provider", fake_query)
+    monkeypatch.setattr(val, "probe_category", fake_probe)
+
+    inp_file = tmp_path / "bulk.txt"
+    inp_file.write_text(
+        "\n".join(f"https://q{i}.example/dns-query" for i in range(14)),
+        encoding="utf-8",
+    )
+
+    rc_q = val.main(["--vpn-dir", str(tmp_path), "--import", "--queue-only", "--file", str(inp_file), "--json"])
+    assert rc_q == 0
+    st1 = load_candidates_state(tmp_path)
+    assert sum(1 for c in st1["candidates"].values() if c.get("stage") == "pending") == 14
+
+    rc_b = val.main(["--vpn-dir", str(tmp_path), "--process-batch", "--batch-size", "10", "--json"])
+    assert rc_b == 0
+    st2 = load_candidates_state(tmp_path)
+    assert sum(1 for c in st2["candidates"].values() if c.get("stage") == "pending") == 4
+
+    # Periodic run_check should drain remaining 4 pending candidates
+    val.run_check(tmp_path)
+    st3 = load_candidates_state(tmp_path)
+    assert sum(1 for c in st3["candidates"].values() if c.get("stage") == "pending") == 0
+
+
+def test_sub_server_two_stage_enqueue_and_process_batch_button(tmp_path, monkeypatch):
+    import http.client
+    import threading
+    import time
+    import urllib.parse
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("sub_server_twostage", REPO_ROOT / "scripts" / "sub-server.py")
+    sub_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sub_mod)
+    from vpn_core.smartdns_inbox import ensure_inbox_auth_token, load_candidates_state
+    from vpn_core.smartdns_store import build_default_providers_config, save_json_atomic
+
+    save_json_atomic(tmp_path / "smartdns-providers.json", build_default_providers_config())
+    admin_tok = ensure_inbox_auth_token(tmp_path)
+
+    def fake_query(prov, dom):
+        if dom == "example.com":
+            return (["93.184.216.34"], None, 10.0)
+        return (["162.35.51.215"], None, 20.0)
+
+    def fake_probe(slug, ip, probe_domain=""):
+        return {"ok": True, "country": "NL", "arr9x": True, "latency_ms": 40.0, "error": None}
+
+    monkeypatch.setattr(sub_mod, "_smartdns_query_fn", fake_query)
+    monkeypatch.setattr(sub_mod, "_smartdns_probe_fn", fake_probe)
+
+    srv = sub_mod.SubServer(("127.0.0.1", 0), sub_mod.SubscriptionHandler, str(tmp_path))
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        def _req(path, method="GET", body=None, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read().decode("utf-8", errors="replace")
+            hdrs = dict(resp.getheaders())
+            conn.close()
+            return resp.status, hdrs, data
+
+        bulk = "\n".join(f"https://web{i}.example/dns-query" for i in range(13))
+        post_body = urllib.parse.urlencode({"action": "import", "raw_text": bulk}).encode("utf-8")
+        st_post, _, _ = _req(
+            f"/sub/smartdns-inbox/{admin_tok}",
+            method="POST",
+            body=post_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert st_post == 303
+
+        # Immediately enqueued without waiting for all 13 to finish
+        cstate_immed = load_candidates_state(tmp_path)
+        assert len(cstate_immed["candidates"]) == 13
+
+        deadline = time.time() + 5.0
+        while srv._inbox_job.get("running") and time.time() < deadline:
+            time.sleep(0.05)
+
+        _, _, html_mid = _req(f"/sub/smartdns-inbox/{admin_tok}")
+        assert 'name="action" value="process_batch"' in html_mid
+
+        cstate_mid = load_candidates_state(tmp_path)
+        assert sum(1 for c in cstate_mid["candidates"].values() if c.get("stage") == "pending") == 3
+
+        # Trigger next batch via UI button
+        batch_body = urllib.parse.urlencode({"action": "process_batch"}).encode("utf-8")
+        st_b, _, _ = _req(
+            f"/sub/smartdns-inbox/{admin_tok}",
+            method="POST",
+            body=batch_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert st_b == 303
+        deadline = time.time() + 5.0
+        while srv._inbox_job.get("running") and time.time() < deadline:
+            time.sleep(0.05)
+
+        cstate_done = load_candidates_state(tmp_path)
+        assert sum(1 for c in cstate_done["candidates"].values() if c.get("stage") == "pending") == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+
 

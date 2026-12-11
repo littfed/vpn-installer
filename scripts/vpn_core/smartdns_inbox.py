@@ -44,6 +44,7 @@ DEFAULT_SELF_IPS: Set[str] = {"82.146.63.67"}
 DEFAULT_CANDIDATES_STATE: Dict[str, Any] = {
     "updated_at": None,
     "candidates": {},
+    "pending_crawl_urls": [],
     "unparsed_urls": [],
     "watch_urls": [],
 }
@@ -231,6 +232,7 @@ def load_candidates_state(vpn_dir: Union[str, Path]) -> Dict[str, Any]:
     path = Path(vpn_dir) / "smartdns-candidates.json"
     data = load_json_safe(path, default=copy.deepcopy(DEFAULT_CANDIDATES_STATE))
     data.setdefault("candidates", {})
+    data.setdefault("pending_crawl_urls", [])
     data.setdefault("unparsed_urls", [])
     data.setdefault("watch_urls", [])
     return data
@@ -678,27 +680,71 @@ def _upsert_qualified_candidate(
     return stage
 
 
-def import_inbox_text(
+def _manual_provider_keys(vpn_path: Path) -> Set[Tuple[str, str]]:
+    """Return (type, endpoint) pairs configured manually in smartdns-providers.json."""
+    providers_cfg = load_json_safe(
+        vpn_path / "smartdns-providers.json", default=build_default_providers_config()
+    )
+    keys: Set[Tuple[str, str]] = set()
+    for p in providers_cfg.get("providers") or []:
+        if isinstance(p, dict) and p.get("source") != "inbox" and p.get("type") and p.get("endpoint"):
+            keys.add((str(p["type"]), str(p["endpoint"])))
+    return keys
+
+
+def _enqueue_candidate_list(
+    state: Dict[str, Any],
+    candidates: Sequence[Dict[str, str]],
+    source_origin: str,
+    manual_keys: Set[Tuple[str, str]],
+    now_iso: str,
+) -> Tuple[int, int]:
+    """Insert new unique candidates into state['candidates'] as stage='pending'."""
+    cands_map = state.setdefault("candidates", {})
+    added = 0
+    duplicates = 0
+    for cand in candidates:
+        ptype = str(cand.get("type") or "")
+        endpoint = str(cand.get("endpoint") or "")
+        if not ptype or not endpoint:
+            continue
+        key = candidate_key(ptype, endpoint)
+        if key in cands_map or (ptype, endpoint) in manual_keys:
+            duplicates += 1
+            continue
+        cands_map[key] = {
+            "key": key,
+            "provider_id": _inbox_provider_id(ptype, endpoint),
+            "type": ptype,
+            "endpoint": endpoint,
+            "source_origin": source_origin,
+            "stage": "pending",
+            "fail_streak": 0,
+            "success_count": 0,
+            "detected_country": None,
+            "categories_ok": [],
+            "latency_ms": None,
+            "last_error": None,
+            "first_seen_at": now_iso,
+            "last_checked": None,
+        }
+        added += 1
+    return added, duplicates
+
+
+def enqueue_inbox_text(
     vpn_dir: Union[str, Path],
     raw_text: str = "",
     urls: Optional[Sequence[str]] = None,
     watch: bool = False,
     crawl: bool = True,
-    max_urls: int = 5,
-    max_candidates: int = 40,
     source_origin: str = "manual",
-    query_fn: Optional[Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]]] = None,
-    probe_fn: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
-    crawler_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
-    progress_cb: Optional[Callable[[int, int], None]] = None,
 ) -> Dict[str, Any]:
-    """Parse pasted text/URLs, safely crawl open links in parallel, qualify candidates, and sync providers."""
-    if query_fn is None or probe_fn is None:
-        raise ValueError("query_fn and probe_fn are required")
-
+    """Stage 1: Parse text/URLs with zero network calls, deduplicate, and queue as pending."""
     vpn_path = Path(vpn_dir)
     excl_ips, excl_hosts = collect_excluded_hosts(vpn_path)
     state = load_candidates_state(vpn_path)
+    manual_keys = _manual_provider_keys(vpn_path)
 
     combined_input = raw_text or ""
     if urls:
@@ -707,34 +753,115 @@ def import_inbox_text(
     parsed = parse_candidates_from_text(
         combined_input, excluded_ips=excl_ips, excluded_hosts=excl_hosts
     )
-    discovered: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    for c in parsed["candidates"]:
-        discovered[(c["type"], c["endpoint"])] = {"candidate": c, "origin": source_origin}
+    now_iso = _now_iso()
+    added_cands, dup_cands = _enqueue_candidate_list(
+        state, parsed["candidates"], source_origin, manual_keys, now_iso
+    )
+
+    pending_urls = state.setdefault("pending_crawl_urls", [])
+    known_urls: Set[str] = {
+        str(e.get("url")) for e in pending_urls if isinstance(e, dict) and e.get("url")
+    }
+    known_urls.update(
+        str(e.get("url")) for e in (state.get("watch_urls") or []) if isinstance(e, dict) and e.get("url")
+    )
+    known_urls.update(
+        str(e.get("url")) for e in (state.get("unparsed_urls") or []) if isinstance(e, dict) and e.get("url")
+    )
+
+    added_urls = 0
+    dup_urls = 0
+    for u in parsed["crawl_urls"]:
+        if not crawl:
+            record_unparsed_url(
+                state,
+                u,
+                reason="crawl_skipped",
+                detail="Crawling disabled (--no-crawl); check manually",
+            )
+            continue
+        if u in known_urls:
+            dup_urls += 1
+            continue
+        known_urls.add(u)
+        pending_urls.append(
+            {
+                "url": u,
+                "watch": bool(watch),
+                "source_origin": source_origin,
+                "added_at": now_iso,
+            }
+        )
+        added_urls += 1
+
+    state["updated_at"] = now_iso
+    save_candidates_state(vpn_path, state)
+
+    pending_total = sum(
+        1 for c in state["candidates"].values() if isinstance(c, dict) and c.get("stage") == "pending"
+    )
+    return {
+        "added_candidates": added_cands,
+        "duplicate_candidates": dup_cands,
+        "added_crawl_urls": added_urls,
+        "duplicate_crawl_urls": dup_urls,
+        "pending_total": pending_total,
+        "crawl_pending_total": len(pending_urls),
+        "unparsed_urls": list(state.get("unparsed_urls") or []),
+    }
+
+
+def process_inbox_batch(
+    vpn_dir: Union[str, Path],
+    max_candidates: int = 10,
+    max_crawl_urls: int = 3,
+    query_fn: Optional[Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]]] = None,
+    probe_fn: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
+    crawler_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> Dict[str, Any]:
+    """Stage 2: Incrementally crawl up to max_crawl_urls and qualify up to max_candidates pending items."""
+    if query_fn is None or probe_fn is None:
+        raise ValueError("query_fn and probe_fn are required")
+
+    vpn_path = Path(vpn_dir)
+    excl_ips, excl_hosts = collect_excluded_hosts(vpn_path)
+    state = load_candidates_state(vpn_path)
+    manual_keys = _manual_provider_keys(vpn_path)
+
+    pending_urls = state.setdefault("pending_crawl_urls", [])
+    crawl_limit = max(0, int(max_crawl_urls))
+    batch_urls = pending_urls[:crawl_limit]
+    state["pending_crawl_urls"] = pending_urls[crawl_limit:]
 
     crawl_runner = crawler_fn or (
         lambda u: crawl_open_url(u, excluded_ips=excl_ips, excluded_hosts=excl_hosts)
     )
-
-    urls_to_crawl = parsed["crawl_urls"][: max(0, int(max_urls))]
     crawled_ok: List[str] = []
-    if crawl and urls_to_crawl:
-        with ThreadPoolExecutor(max_workers=min(5, len(urls_to_crawl))) as pool:
-            fut_map = {pool.submit(crawl_runner, u): u for u in urls_to_crawl}
+    if batch_urls:
+        with ThreadPoolExecutor(max_workers=min(5, len(batch_urls))) as pool:
+            fut_map = {pool.submit(crawl_runner, str(item["url"])): item for item in batch_urls}
             crawl_results: Dict[str, Dict[str, Any]] = {}
             for fut in as_completed(fut_map):
-                u = fut_map[fut]
+                u = str(fut_map[fut]["url"])
                 try:
                     crawl_results[u] = fut.result()
                 except Exception as exc:
-                    crawl_results[u] = {"status": "unparsed", "reason": "fetch_error", "detail": str(exc), "candidates": []}
-        for u in urls_to_crawl:
+                    crawl_results[u] = {
+                        "status": "unparsed",
+                        "reason": "fetch_error",
+                        "detail": str(exc),
+                        "candidates": [],
+                    }
+        now_iso = _now_iso()
+        for item in batch_urls:
+            u = str(item["url"])
             res = crawl_results[u]
             if res.get("status") == "ok" and res.get("candidates"):
                 crawled_ok.append(u)
                 dismiss_unparsed_url(state, u)
-                for c in res["candidates"]:
-                    discovered.setdefault((c["type"], c["endpoint"]), {"candidate": c, "origin": u})
-                if watch:
+                _enqueue_candidate_list(state, res["candidates"], u, manual_keys, now_iso)
+                if item.get("watch"):
                     _upsert_watch_url(state, u, now_ts=time.time())
             else:
                 record_unparsed_url(
@@ -744,16 +871,12 @@ def import_inbox_text(
                     detail=str(res.get("detail") or ""),
                     http_status=res.get("http_status"),
                 )
-    elif not crawl:
-        for u in urls_to_crawl:
-            record_unparsed_url(
-                state,
-                u,
-                reason="crawl_skipped",
-                detail="Crawling disabled (--no-crawl); check manually",
-            )
 
-    entries = list(discovered.values())[: max(1, int(max_candidates))] if discovered else []
+    cand_limit = max(0, int(max_candidates))
+    pending_cands = [
+        c for c in state.get("candidates", {}).values() if isinstance(c, dict) and c.get("stage") == "pending"
+    ]
+    entries = pending_cands[:cand_limit] if cand_limit > 0 else []
     total_entries = len(entries)
     if progress_cb:
         progress_cb(0, total_entries)
@@ -761,14 +884,28 @@ def import_inbox_text(
     qual_results: Dict[int, Dict[str, Any]] = {}
     if entries:
         with ThreadPoolExecutor(max_workers=min(8, total_entries)) as pool:
-            fut_idx = {pool.submit(qualify_candidate, entry["candidate"], query_fn, probe_fn): idx for idx, entry in enumerate(entries)}
+            fut_idx = {
+                pool.submit(
+                    qualify_candidate,
+                    {"type": entry["type"], "endpoint": entry["endpoint"]},
+                    query_fn,
+                    probe_fn,
+                ): idx
+                for idx, entry in enumerate(entries)
+            }
             done_cnt = 0
             for fut in as_completed(fut_idx):
                 idx = fut_idx[fut]
                 try:
                     qual_results[idx] = fut.result()
                 except Exception as exc:
-                    qual_results[idx] = {"stage": "quarantine", "categories_ok": [], "detected_country": None, "latency_ms": None, "last_error": str(exc)}
+                    qual_results[idx] = {
+                        "stage": "quarantine",
+                        "categories_ok": [],
+                        "detected_country": None,
+                        "latency_ms": None,
+                        "last_error": str(exc),
+                    }
                 done_cnt += 1
                 if progress_cb:
                     progress_cb(done_cnt, total_entries)
@@ -776,9 +913,10 @@ def import_inbox_text(
     counts = {"promoted": 0, "quarantine": 0, "rejected": 0, "pruned": 0}
     processed: List[Dict[str, Any]] = []
     for idx, entry in enumerate(entries):
-        cand = entry["candidate"]
+        cand = {"type": entry["type"], "endpoint": entry["endpoint"]}
         qual = qual_results[idx]
-        final_stage = _upsert_qualified_candidate(state, cand, qual, entry["origin"])
+        origin = str(entry.get("source_origin") or "manual")
+        final_stage = _upsert_qualified_candidate(state, cand, qual, origin)
         counts[final_stage] = counts.get(final_stage, 0) + 1
         processed.append(
             {
@@ -799,16 +937,64 @@ def import_inbox_text(
     updated_cfg = sync_promoted_to_providers(providers_cfg, state)
     save_json_atomic(providers_path, updated_cfg, mode=0o644)
 
+    remaining_pending = sum(
+        1 for c in state["candidates"].values() if isinstance(c, dict) and c.get("stage") == "pending"
+    )
+    remaining_crawl = len(state.get("pending_crawl_urls") or [])
     return {
-        "discovered_count": len(discovered),
+        "crawled_done": len(batch_urls),
+        "candidates_checked": len(entries),
+        "discovered_count": len(entries),
         "promoted_count": counts["promoted"],
         "quarantine_count": counts["quarantine"],
         "rejected_count": counts["rejected"],
         "pruned_count": counts["pruned"],
         "crawled_ok": crawled_ok,
+        "remaining_pending": remaining_pending,
+        "remaining_crawl": remaining_crawl,
         "unparsed_urls": list(state.get("unparsed_urls") or []),
         "processed": processed,
     }
+
+
+def import_inbox_text(
+    vpn_dir: Union[str, Path],
+    raw_text: str = "",
+    urls: Optional[Sequence[str]] = None,
+    watch: bool = False,
+    crawl: bool = True,
+    max_urls: int = 5,
+    max_candidates: int = 40,
+    source_origin: str = "manual",
+    query_fn: Optional[Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]]] = None,
+    probe_fn: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
+    crawler_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> Dict[str, Any]:
+    """Enqueue parsed candidates/URLs and immediately run one qualification batch."""
+    if query_fn is None or probe_fn is None:
+        raise ValueError("query_fn and probe_fn are required")
+
+    enq = enqueue_inbox_text(
+        vpn_dir,
+        raw_text=raw_text,
+        urls=urls,
+        watch=watch,
+        crawl=crawl,
+        source_origin=source_origin,
+    )
+    batch = process_inbox_batch(
+        vpn_dir,
+        max_candidates=max_candidates,
+        max_crawl_urls=max_urls,
+        query_fn=query_fn,
+        probe_fn=probe_fn,
+        crawler_fn=crawler_fn,
+        progress_cb=progress_cb,
+    )
+    batch["discovered_count"] = max(batch["discovered_count"], enq["added_candidates"])
+    batch["enqueue"] = enq
+    return batch
 
 
 def _upsert_watch_url(state: Dict[str, Any], url: str, now_ts: float) -> None:
