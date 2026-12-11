@@ -260,9 +260,10 @@ def _tls_http_get(
     t0 = time.monotonic()
     ctx = ssl.create_default_context()
     raw_sock = socket.create_connection((ip, 443), timeout=timeout)
-    raw_sock.settimeout(timeout)
-    tls_sock = ctx.wrap_socket(raw_sock, server_hostname=hostname)
+    tls_sock = None
     try:
+        raw_sock.settimeout(timeout)
+        tls_sock = ctx.wrap_socket(raw_sock, server_hostname=hostname)
         req = (
             f"GET {path} HTTP/1.1\r\n"
             f"Host: {hostname}\r\n"
@@ -280,10 +281,12 @@ def _tls_http_get(
         latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
         return status, headers, body, latency_ms
     finally:
-        try:
-            tls_sock.close()
-        except Exception:
-            pass
+        for sock_obj in (tls_sock, raw_sock):
+            if sock_obj is not None:
+                try:
+                    sock_obj.close()
+                except Exception:
+                    pass
 
 
 def probe_gemini(ip: str, timeout: float = 6.0) -> Dict[str, Any]:
