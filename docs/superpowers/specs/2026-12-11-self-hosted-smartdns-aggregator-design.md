@@ -57,6 +57,7 @@ External SmartDNS providers (such as `pereval.top`, `geohide`, `bezmezhau`) reso
     - `probe_domain`: primary domain queried from each provider (e.g. `gemini.google.com`, `daily-cloudcode-pa.googleapis.com`, `chatgpt.com`, `claude.ai`).
     - `prefer_country`: e.g. `["US", "NL", "DE", "GB"]` so US IPs (`ARR9x=True`) rank above GB/EU when healthy.
   - `security`: `{allowlist_cidrs: [], rrl_rps: 30, rrl_burst: 60, allow_unauthenticated_doh: false}`.
+  - `rollout`: `{sync_nodes: ["Node-7"], auto_sync: false}` — opt-in list of fleet node names allowed to receive automated AdGuard/sing-box updates (starts with `Node-7` / `Асгард` only so other prod nodes cannot be disrupted).
 - **`/opt/vpn-installer/smartdns-state.json`** (atomic write via `.tmp` + `os.replace`):
   - `updated_at`, `categories.<slug>.{active_ip, fallback_ips, provider_id, detected_country, latency_ms, status ("healthy"|"stale"|"disabled"), last_success_at}`.
   - `providers.<id>.{healthy, resolved_ips, last_error, latency_ms, last_checked}`.
@@ -94,11 +95,12 @@ External SmartDNS providers (such as `pereval.top`, `geohide`, `bezmezhau`) reso
   - Add `/dns-query/` `location` block to `/etc/nginx/sites-available/zzz.littfed.ru.conf` -> `proxy_pass http://127.0.0.1:8053`.
   - Open UFW rules: `53/udp`, `53/tcp`, `853/tcp`.
 
-### 3.4 Fleet Sync & `agy-gateway` Integration
-- **Node AdGuard & Sing-Box sync (`scripts/smartdns-validator.py --sync` / `vpn smartdns sync`):**
-  - When `smartdns-state.json` changes an active IP, sync updates `rewrites` in `/opt/vpn-installer/adguard/conf/AdGuardHome.yaml` on active fleet nodes (`tier == "prod"`, `status == "active"`) using existing `ParamikoNodeTransport` (via `fleet-manager.py` / `node_registry.py` credentials) and restarts `adguardhome`.
-  - Ensures each synced node's `/opt/vpn-installer/config.json` uses `dns.strategy: "ipv4_only"`, `route.default_domain_resolver: "dns-adguard"`, and routes the SmartDNS category domains to `outbound: "direct"` (before `warp-out`/`warp-failover` rules) so AdGuard rewrites are actually honored.
-  - Before writing a new IP to a node, optionally verifies TCP `443` reachability from that node so a node-unreachable IP is skipped in favor of `fallback_ips`.
+### 3.4 Fleet Sync & `agy-gateway` Integration (Staged Rollout)
+- **Node AdGuard & Sing-Box sync (`scripts/smartdns-validator.py --sync [--node Node-7]` / `vpn smartdns sync [--node ...]`):**
+  - **Safe-by-default rollout:** Auto-sync only touches nodes explicitly listed in `rollout.sync_nodes` (initially `["Node-7"]` — `Асгард`), and `--node <name>` restricts manual sync to a single node. Existing prod nodes (`Node-2`, `Node-3`, `Node-4`, `Node-6`) remain untouched until `Node-7` is verified end-to-end.
+  - When enabled for a target node and `smartdns-state.json` changes an active IP, sync atomically backs up and updates `rewrites` in `/opt/vpn-installer/adguard/conf/AdGuardHome.yaml` via `ParamikoNodeTransport` and restarts `adguardhome`.
+  - Ensures the target node's `/opt/vpn-installer/config.json` uses `dns.strategy: "ipv4_only"`, `route.default_domain_resolver: "dns-adguard"`, and routes the SmartDNS category domains to `outbound: "direct"` (before `warp-out`/`warp-failover` rules) so AdGuard rewrites are honored.
+  - Before writing a new IP to a node, verifies TCP `443` reachability from that node (and validates `AdGuardHome.yaml` / `sing-box check` before restarting) so a broken config or unreachable IP never takes down a node.
 - **Why local `AdGuardHome` rewrites instead of pointing nodes to `ru_master`:** Avoids an extra EU/US -> RU DNS round-trip on every connection and keeps `AdGuardHome` caching local (`127.0.0.1:53`) for `sing-box` and `agy-gateway` (`http://127.0.0.1:2080`).
 
 ### 3.5 Subscription Portal (`scripts/sub-server.py`) & CLI (`bin/vpn`)
