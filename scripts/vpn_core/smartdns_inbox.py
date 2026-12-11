@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
@@ -134,6 +135,20 @@ def parse_candidates_from_text(
         h = (host or "").strip().lower().rstrip(".")
         return not h or h in excl_hosts or h in excl_ips
 
+    is_html_doc = "<html" in text[:4096].lower() or "<!doctype" in text[:4096].lower() or "<div" in text[:8192].lower()
+    scan_text = text
+    if is_html_doc:
+        scan_text = re.sub(r"(?is)<(?:script|style|svg)\b[^>]*>.*?</(?:script|style|svg)>", " ", text)
+
+    def _is_forum_chrome_url(host: str, raw: str) -> bool:
+        if host in ("s.4pda.to", "static.4pda.to", "cs.4pda.to"):
+            return True
+        if is_html_doc and (host == "4pda.to" or host.endswith(".4pda.to")):
+            low_u = raw.lower()
+            if any(x in low_u for x in ("showuser=", "act=", "view=get", "view=findpost", "findpost=", "#entry", "st=")):
+                return True
+        return False
+
     def _mask_match(match: re.Match) -> str:
         raw = _strip_url_trailing(match.group(0))
         parsed = urllib.parse.urlsplit(raw)
@@ -148,7 +163,7 @@ def parse_candidates_from_text(
             if "/dns-query" in path_lower or path_lower.endswith("/resolve") or "/resolve?" in raw.lower():
                 if scheme == "https":
                     _add_cand("doh", raw)
-            elif not path_lower.endswith(_SKIP_STATIC_EXTS) and host not in _NOISE_CRAWL_HOSTS:
+            elif not path_lower.endswith(_SKIP_STATIC_EXTS) and host not in _NOISE_CRAWL_HOSTS and not _is_forum_chrome_url(host, raw):
                 if raw not in seen_urls:
                     seen_urls.add(raw)
                     crawl_urls.append(raw)
@@ -161,7 +176,7 @@ def parse_candidates_from_text(
                 _add_cand("udp", f"{host}:{port}")
         return " "
 
-    masked_text = _URL_RE.sub(_mask_match, text)
+    masked_text = _URL_RE.sub(_mask_match, scan_text)
 
     # Scan bare host:853 DoT mentions in remaining text
     for m in _DOT_HOSTPORT_RE.finditer(masked_text):
@@ -670,12 +685,14 @@ def import_inbox_text(
     watch: bool = False,
     crawl: bool = True,
     max_urls: int = 5,
+    max_candidates: int = 40,
     source_origin: str = "manual",
     query_fn: Optional[Callable[[Dict[str, Any], str], Tuple[List[str], Optional[str], float]]] = None,
     probe_fn: Optional[Callable[[str, str, str], Dict[str, Any]]] = None,
     crawler_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
 ) -> Dict[str, Any]:
-    """Parse pasted text/URLs, safely crawl open links, qualify candidates, and sync providers."""
+    """Parse pasted text/URLs, safely crawl open links in parallel, qualify candidates, and sync providers."""
     if query_fn is None or probe_fn is None:
         raise ValueError("query_fn and probe_fn are required")
 
@@ -690,7 +707,7 @@ def import_inbox_text(
     parsed = parse_candidates_from_text(
         combined_input, excluded_ips=excl_ips, excluded_hosts=excl_hosts
     )
-    discovered: Dict[Tuple[str, str], Dict[str, str]] = {}
+    discovered: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for c in parsed["candidates"]:
         discovered[(c["type"], c["endpoint"])] = {"candidate": c, "origin": source_origin}
 
@@ -700,9 +717,18 @@ def import_inbox_text(
 
     urls_to_crawl = parsed["crawl_urls"][: max(0, int(max_urls))]
     crawled_ok: List[str] = []
-    if crawl:
+    if crawl and urls_to_crawl:
+        with ThreadPoolExecutor(max_workers=min(5, len(urls_to_crawl))) as pool:
+            fut_map = {pool.submit(crawl_runner, u): u for u in urls_to_crawl}
+            crawl_results: Dict[str, Dict[str, Any]] = {}
+            for fut in as_completed(fut_map):
+                u = fut_map[fut]
+                try:
+                    crawl_results[u] = fut.result()
+                except Exception as exc:
+                    crawl_results[u] = {"status": "unparsed", "reason": "fetch_error", "detail": str(exc), "candidates": []}
         for u in urls_to_crawl:
-            res = crawl_runner(u)
+            res = crawl_results[u]
             if res.get("status") == "ok" and res.get("candidates"):
                 crawled_ok.append(u)
                 dismiss_unparsed_url(state, u)
@@ -718,7 +744,7 @@ def import_inbox_text(
                     detail=str(res.get("detail") or ""),
                     http_status=res.get("http_status"),
                 )
-    else:
+    elif not crawl:
         for u in urls_to_crawl:
             record_unparsed_url(
                 state,
@@ -727,11 +753,31 @@ def import_inbox_text(
                 detail="Crawling disabled (--no-crawl); check manually",
             )
 
+    entries = list(discovered.values())[: max(1, int(max_candidates))] if discovered else []
+    total_entries = len(entries)
+    if progress_cb:
+        progress_cb(0, total_entries)
+
+    qual_results: Dict[int, Dict[str, Any]] = {}
+    if entries:
+        with ThreadPoolExecutor(max_workers=min(8, total_entries)) as pool:
+            fut_idx = {pool.submit(qualify_candidate, entry["candidate"], query_fn, probe_fn): idx for idx, entry in enumerate(entries)}
+            done_cnt = 0
+            for fut in as_completed(fut_idx):
+                idx = fut_idx[fut]
+                try:
+                    qual_results[idx] = fut.result()
+                except Exception as exc:
+                    qual_results[idx] = {"stage": "quarantine", "categories_ok": [], "detected_country": None, "latency_ms": None, "last_error": str(exc)}
+                done_cnt += 1
+                if progress_cb:
+                    progress_cb(done_cnt, total_entries)
+
     counts = {"promoted": 0, "quarantine": 0, "rejected": 0, "pruned": 0}
     processed: List[Dict[str, Any]] = []
-    for entry in discovered.values():
+    for idx, entry in enumerate(entries):
         cand = entry["candidate"]
-        qual = qualify_candidate(cand, query_fn, probe_fn)
+        qual = qual_results[idx]
         final_stage = _upsert_qualified_candidate(state, cand, qual, entry["origin"])
         counts[final_stage] = counts.get(final_stage, 0) + 1
         processed.append(

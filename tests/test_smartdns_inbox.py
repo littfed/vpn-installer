@@ -456,16 +456,31 @@ def test_sub_server_smartdns_inbox_admin_get_post_and_dismiss(tmp_path):
             }
         ).encode("utf-8")
 
+        import time as _time
+
+        def _wait_bg_job():
+            for _ in range(100):
+                job = getattr(server, "_inbox_job", None)
+                if job and not job.get("running"):
+                    return
+                _time.sleep(0.05)
+            raise AssertionError("Background inbox job did not finish in time")
+
         with patch.object(sub, "_smartdns_query_fn", side_effect=fake_query), patch.object(
             sub, "_smartdns_probe_fn", side_effect=fake_probe
         ), patch("vpn_core.smartdns_inbox.crawl_open_url", side_effect=fake_crawl):
-            st_post, _, html_post = _req(
+            st_post, hdr_post, _ = _req(
                 f"/sub/smartdns-inbox/{admin_tok}",
                 method="POST",
                 data=form_body,
                 extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
-        assert st_post == 200
+            assert st_post == 303
+            assert hdr_post.get("Location") == f"/sub/smartdns-inbox/{admin_tok}"
+            _wait_bg_job()
+
+        st_after_post, _, html_post = _req(f"/sub/smartdns-inbox/{admin_tok}")
+        assert st_after_post == 200
         assert "https://web-good.example/dns-query" in html_post
         assert "https://4pda.to/forum/index.php?showtopic=1117490&amp;st=2600" in html_post
         assert "Ссылки для ручной проверки" in html_post
@@ -487,11 +502,12 @@ def test_sub_server_smartdns_inbox_admin_get_post_and_dismiss(tmp_path):
         assert hdr_dis.get("Location") == f"/sub/smartdns-inbox/{admin_tok}"
         assert load_candidates_state(tmp_path)["unparsed_urls"] == []
 
-        # Multipart upload (large HTML file > 256 KB + w3.org/js noise filtered out)
+        # Multipart upload (large HTML file > 256 KB + w3.org/js/4pda noise filtered out)
         boundary = "----TestBoundary777"
         large_html = (
             '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml">'
-            '<script src="https://cdn.example/app.js"></script>'
+            '<script src="https://cdn.example/app.js">198.51.100.77</script>'
+            '<a href="https://4pda.to/forum/index.php?showuser=12345">prof</a>'
             '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
             + ("<div>noise</div>" * 25000)
             + '<a href="https://html-upload.example/dns-query">doh</a></html>'
@@ -508,16 +524,22 @@ def test_sub_server_smartdns_inbox_admin_get_post_and_dismiss(tmp_path):
         with patch.object(sub, "_smartdns_query_fn", side_effect=fake_query), patch.object(
             sub, "_smartdns_probe_fn", side_effect=fake_probe
         ), patch("vpn_core.smartdns_inbox.crawl_open_url", side_effect=fake_crawl):
-            st_mp, _, html_mp = _req(
+            st_mp, _, _ = _req(
                 f"/sub/smartdns-inbox/{admin_tok}",
                 method="POST",
                 data=mp_body,
                 extra_headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
             )
-        assert st_mp == 200
+            assert st_mp == 303
+            _wait_bg_job()
+
+        st_mp_get, _, html_mp = _req(f"/sub/smartdns-inbox/{admin_tok}")
+        assert st_mp_get == 200
         assert "https://html-upload.example/dns-query" in html_mp
         assert "w3.org" not in html_mp
         assert "app.js" not in html_mp
+        assert "showuser=12345" not in html_mp
+        assert "198.51.100.77" not in html_mp
     finally:
         server.shutdown()
         server.server_close()

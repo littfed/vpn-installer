@@ -23,7 +23,7 @@ import struct
 import zlib
 import time
 from http import HTTPStatus
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode
 
 
@@ -2263,7 +2263,7 @@ def _smartdns_probe_fn(slug, ip, probe_domain=""):
     return _get_validator_mod().probe_category(slug, ip, probe_domain=probe_domain)
 
 
-def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
+def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None, inbox_job=None):
     inbox = _load_smartdns_inbox_mod()
     state = inbox.load_candidates_state(vpn_dir)
     unparsed = state.get("unparsed_urls") or []
@@ -2278,10 +2278,31 @@ def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
 
     action_url = f"/sub/smartdns-inbox/{html.escape(admin_token)}"
 
+    job_running = bool(isinstance(inbox_job, dict) and inbox_job.get("running"))
+    effective_report = import_report
+    if effective_report is None and isinstance(inbox_job, dict) and not job_running:
+        effective_report = inbox_job.get("report")
+
+    refresh_meta = '<meta http-equiv="refresh" content="3">' if job_running else ""
     report_html = ""
-    if isinstance(import_report, dict):
+    if job_running:
+        done_n = int(inbox_job.get("done", 0))
+        total_n = int(inbox_job.get("total", 0))
+        report_html = (
+            f'<div class="card" style="border-left:4px solid #38bdf8;margin-bottom:18px;">'
+            f'<strong>⏳ Идёт фоновая проверка кандидатов:</strong> '
+            f'обработано {done_n} из {total_n} (страница обновится автоматически через 3 сек)...'
+            f'</div>'
+        )
+    elif isinstance(inbox_job, dict) and inbox_job.get("error"):
+        report_html = (
+            f'<div class="card" style="border-left:4px solid #ef4444;margin-bottom:18px;">'
+            f'<strong>❌ Ошибка фонового импорта:</strong> {html.escape(str(inbox_job.get("error")))}'
+            f'</div>'
+        )
+    elif isinstance(effective_report, dict):
         items_li = []
-        for p in import_report.get("processed") or []:
+        for p in effective_report.get("processed") or []:
             items_li.append(
                 f"<li><code>{html.escape(str(p.get('type', '')))}:{html.escape(str(p.get('endpoint', '')))}</code> "
                 f"→ <strong>{html.escape(str(p.get('stage', '')))}</strong> "
@@ -2289,10 +2310,10 @@ def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
             )
         report_html = (
             f'<div class="card" style="border-left:4px solid #10b981;margin-bottom:18px;">'
-            f'<div><strong>Результат импорта:</strong> найдено {import_report.get("discovered_count", 0)}, '
-            f'принято (promoted): <strong>{import_report.get("promoted_count", 0)}</strong>, '
-            f'карантин: {import_report.get("quarantine_count", 0)}, '
-            f'отклонено: {import_report.get("rejected_count", 0)}</div>'
+            f'<div><strong>Результат импорта:</strong> найдено {effective_report.get("discovered_count", 0)}, '
+            f'принято (promoted): <strong>{effective_report.get("promoted_count", 0)}</strong>, '
+            f'карантин: {effective_report.get("quarantine_count", 0)}, '
+            f'отклонено: {effective_report.get("rejected_count", 0)}</div>'
             f'<ul style="margin:8px 0 0 18px;font-size:13px;">{"".join(items_li)}</ul>'
             f'</div>'
         )
@@ -2345,6 +2366,7 @@ def build_smartdns_inbox_html(vpn_dir, admin_token, import_report=None):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  {refresh_meta}
   <title>SmartDNS Inbox Admin</title>
   <style>
     body {{ background:#090d16; color:#f1f5f9; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:24px; }}
@@ -2480,7 +2502,8 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(b"Not Found\n")
                 return
-            payload = build_smartdns_inbox_html(self.server.vpn_dir, adm_token).encode("utf-8")
+            job_snapshot = dict(getattr(self.server, "_inbox_job", {}) or {})
+            payload = build_smartdns_inbox_html(self.server.vpn_dir, adm_token, inbox_job=job_snapshot).encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -2811,29 +2834,68 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         combined_text = "\n".join(x for x in (raw_text, file_text) if x)
         source_url = (form.get("source_url") or [""])[0].strip()
         watch_flag = (form.get("watch_url") or [""])[0] in ("1", "true", "on", "yes")
-        report = inbox.import_inbox_text(
-            self.server.vpn_dir,
-            raw_text=combined_text,
-            urls=[source_url] if source_url else None,
-            watch=watch_flag,
-            crawl=True,
-            source_origin="web_inbox",
-            query_fn=_smartdns_query_fn,
-            probe_fn=_smartdns_probe_fn,
-        )
-        payload = build_smartdns_inbox_html(self.server.vpn_dir, adm_token, import_report=report).encode("utf-8")
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-store")
+
+        if not hasattr(self.server, "_inbox_job"):
+            import threading
+            self.server._inbox_lock = threading.Lock()
+            self.server._inbox_job = {"running": False, "done": 0, "total": 0, "report": None, "error": None}
+
+        if not self.server._inbox_job.get("running"):
+            import threading
+            self.server._inbox_job = {"running": True, "done": 0, "total": 0, "report": None, "error": None}
+
+            def _progress(done_n, total_n):
+                self.server._inbox_job["done"] = done_n
+                self.server._inbox_job["total"] = total_n
+
+            def _worker(q_fn, p_fn):
+                with self.server._inbox_lock:
+                    try:
+                        rep = inbox.import_inbox_text(
+                            self.server.vpn_dir,
+                            raw_text=combined_text,
+                            urls=[source_url] if source_url else None,
+                            watch=watch_flag,
+                            crawl=True,
+                            source_origin="web_inbox",
+                            query_fn=q_fn,
+                            probe_fn=p_fn,
+                            progress_cb=_progress,
+                        )
+                        self.server._inbox_job = {
+                            "running": False,
+                            "done": rep.get("discovered_count", 0),
+                            "total": rep.get("discovered_count", 0),
+                            "report": rep,
+                            "error": None,
+                        }
+                    except Exception as exc:
+                        self.server._inbox_job = {
+                            "running": False,
+                            "done": 0,
+                            "total": 0,
+                            "report": None,
+                            "error": str(exc),
+                        }
+
+            # Snapshot module hooks on request thread so test mocks stay deterministic
+            q_hook = _smartdns_query_fn
+            p_hook = _smartdns_probe_fn
+            t = threading.Thread(target=_worker, args=(q_hook, p_hook), daemon=True)
+            t.start()
+
+        self.send_response(HTTPStatus.SEE_OTHER)
+        self.send_header("Location", f"/sub/smartdns-inbox/{adm_token}")
         self.end_headers()
-        self.wfile.write(payload)
 
 
-class SubServer(HTTPServer):
+class SubServer(ThreadingHTTPServer):
     def __init__(self, server_address, RequestHandlerClass, vpn_dir):
         super().__init__(server_address, RequestHandlerClass)
         self.vpn_dir = vpn_dir
+        import threading
+        self._inbox_lock = threading.Lock()
+        self._inbox_job = {"running": False, "done": 0, "total": 0, "report": None, "error": None}
         try:
             _load_smartdns_inbox_mod().ensure_inbox_auth_token(vpn_dir)
         except Exception:
