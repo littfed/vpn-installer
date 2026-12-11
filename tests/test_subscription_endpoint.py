@@ -1232,3 +1232,46 @@ class TestSubscriptionEndpoint:
         def_rs = {rs["tag"]: rs["url"] for rs in def_cfg["route"]["rule_set"]}
         assert "raw.githubusercontent.com" in def_rs["geosite-ru"]
         assert "raw.githubusercontent.com" in def_rs["geoip-ru"]
+
+    def test_dashboard_html_apple_ru_tiers_and_deeplinks(self):
+        """Test dashboard organizes clients into RU App Store/TestFlight, Foreign Apple ID, and macOS tiers."""
+        import importlib.util
+        from pathlib import Path
+
+        sub_server_path = Path(__file__).resolve().parent.parent / "scripts" / "sub-server.py"
+        spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
+        sub_server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sub_server)
+
+        manifest = {
+            "server": {"ipv4": "198.51.100.1", "domain": "sub.example.com"},
+            "protocols": {
+                "vless_reality": {"enabled": True, "port": 443, "public_key": "k", "short_id": "1"},
+                "hysteria2": {"enabled": True, "port": 443, "obfs_password": "obfs"},
+            },
+        }
+        user = {"name": "alice", "uuid": "11111111-2222-3333-4444-555555555555", "password": "pwd", "sub_token": "tok123"}
+        html_out = sub_server.build_dashboard_html(manifest, user, base_url="https://sub.example.com/sub/tok123")
+
+        # RU App Store / TestFlight section
+        assert "Karing" in html_out
+        assert "karing://install-config?url=" in html_out
+        assert "Clash Mi" in html_out
+        assert "TestFlight" in html_out
+
+        # Foreign Apple ID section & instructions
+        assert "Shadowrocket" in html_out
+        assert "shadowrocket://config/add/" in html_out
+        assert "Happ" in html_out
+        assert "happ://add/" in html_out
+        assert "sing-box (SFI)" in html_out or "SFI" in html_out
+        assert "format%3Dsfi" in html_out or "format=sfi" in html_out
+
+        # macOS section
+        assert "Clash Verge Rev" in html_out
+        assert "Mihomo Party" in html_out
+        assert "format%3Dsfm" in html_out or "format=sfm" in html_out
+
+        # Legacy AmneziaWG warning + preserved Web Dashboard block
+        assert "legacy" in html_out.lower() or "устарев" in html_out.lower()
+        assert "http://127.0.0.1:9090/ui" in html_out

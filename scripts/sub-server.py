@@ -1673,8 +1673,14 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
 
     singbox_sub_url = f"{base_url}?format=singbox"
     singbox_import_uri = f"sing-box://import-remote-profile?url={quote(singbox_sub_url)}#VPN"
+    sfi_sub_url = f"{base_url}?format=sfi"
+    sfi_import_uri = f"sing-box://import-remote-profile?url={quote(sfi_sub_url)}#VPN"
+    sfm_sub_url = f"{base_url}?format=sfm"
+    sfm_import_uri = f"sing-box://import-remote-profile?url={quote(sfm_sub_url)}#VPN"
     clash_sub_url = f"{base_url}?format=clash"
     clash_import_uri = f"clash://install-config?url={quote(clash_sub_url)}&name=VPN"
+    karing_import_uri = f"karing://install-config?url={quote(clash_sub_url)}&name=VPN"
+    happ_import_uri = f"happ://add/{base_url}"
     parsed_base = urlparse(base_url) if base_url else None
     host_hdr = parsed_base.netloc if parsed_base and parsed_base.netloc else (
         manifest.get("server", {}).get("domain") or manifest.get("server", {}).get("ipv4") or "127.0.0.1"
@@ -1737,6 +1743,9 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     .sub-copy-box input {{ background: transparent; border: none; color: var(--text-main); font-size: 13px; flex-grow: 1; outline: none; }}
     
     h2.section-title {{ font-size: 20px; font-weight: 700; margin: 32px 0 16px 0; color: #f8fafc; display: flex; align-items: center; gap: 8px; }}
+    h3.tier-title {{ font-size: 16px; font-weight: 700; margin: 22px 0 12px 0; color: #e2e8f0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .callout-card {{ background: rgba(56, 189, 248, 0.06); border: 1px solid var(--border-card); border-left: 4px solid var(--primary); border-radius: 12px; padding: 14px 18px; margin-bottom: 14px; font-size: 13px; color: #cbd5e1; line-height: 1.55; }}
+    .callout-card.callout-amber {{ background: rgba(245, 158, 11, 0.06); border-left-color: var(--amber); }}
     .grid {{ display: grid; gap: 16px; }}
     .grid-2 {{ grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }}
     .grid-3 {{ grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }}
@@ -1813,35 +1822,64 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
     </header>
 
     <h2 class="section-title">⚡ 1-Click Импорт в приложения</h2>
+    <div class="callout-card">
+      ℹ️ <strong>Актуально для iPhone / iPad в РФ (после удалений из RU App Store в марте 2026):</strong> многие популярные клиенты (Shadowrocket, Happ, sing-box) скрыты в российском App Store. Ниже разделены приложения, доступные <strong>сразу в RU App Store / TestFlight</strong>, и клиенты, требующие <strong>зарубежного Apple ID</strong>.
+    </div>
+
+    <h3 class="tier-title">📱 iPhone / iPad — Без смены Apple ID (RU App Store / TestFlight)</h3>
+    <div class="grid grid-2">
+      <div class="card">
+        <div class="card-header">
+          <h4 class="proto-title">🧩 Karing (RU App Store)</h4>
+          <span class="tag">Основной для РФ • sing-box</span>
+        </div>
+        <p class="proto-desc" style="margin-bottom: 16px;">Бесплатный клиент на ядре <code>sing-box</code>, доступный в российском App Store. Поддерживает VLESS Reality, Hysteria 2 и авто-маршрутизацию РФ.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <a class="btn btn-primary btn-lg" style="width:100%;" href="{karing_import_uri}">⚡ Импортировать в Karing</a>
+          <button class="btn btn-outline" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку подписки</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h4 class="proto-title">✈️ Clash Mi (TestFlight)</h4>
+          <span class="tag">TestFlight • mihomo</span>
+        </div>
+        <p class="proto-desc" style="margin-bottom: 16px;">Клиент iOS на ядре <code>mihomo</code> через официальный <strong>TestFlight</strong> (устанавливается из RU App Store без смены аккаунта) с авто-выбором быстрейшей ноды.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <a class="btn btn-secondary btn-lg" style="width:100%;" href="{clash_import_uri}">🚀 Импортировать в Clash Mi</a>
+          <button class="btn btn-outline" style="width:100%;" onclick="copyText('{clash_sub_url}', this)">📋 Скопировать Clash YAML</button>
+        </div>
+      </div>
+    </div>
+
+    <h3 class="tier-title">🌍 iPhone / iPad — Зарубежный Apple ID (Казахстан / Турция / США)</h3>
+    <div class="callout-card callout-amber">
+      <strong>Как скачать приложения без выхода из основного iCloud (3 шага):</strong><br>
+      1. Откройте <strong>App Store</strong> → нажмите на аватар профиля справа сверху.<br>
+      2. Пролистайте вниз → <strong>Выйти</strong> (только в App Store, <em>не выходите из iCloud</em> в Настройках) → войдите в зарубежный Apple ID.<br>
+      3. Скачайте нужные приложения → выйдите в App Store и вернитесь в свой основной РФ Apple ID.
+    </div>
     <div class="grid grid-3">
       <div class="card">
         <div class="card-header">
-          <h3 class="proto-title">📦 Sing-box</h3>
-          <span class="tag">Рекомендуется</span>
+          <h4 class="proto-title">⚡ Happ (Happ Proxy)</h4>
+          <span class="tag">Xray / Mobile</span>
         </div>
-        <p class="proto-desc" style="margin-bottom: 16px;">Официальное приложение Sing-box для iOS, Android, macOS и Windows с авто-маршрутизацией.</p>
-        <div class="button-row">
-          <a class="btn btn-primary btn-lg" style="width:100%;" href="{singbox_import_uri}">Импортировать в Sing-box</a>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h3 class="proto-title">🚀 Clash / Mihomo</h3>
-          <span class="tag">YAML</span>
-        </div>
-        <p class="proto-desc" style="margin-bottom: 16px;">Clash Verge, Clash.Meta, Mihomo Party, Flclash с авто-выбором быстрейшей ноды (Auto-Fastest).</p>
-        <div class="button-row">
-          <a class="btn btn-secondary btn-lg" style="width:100%;" href="{clash_import_uri}">Импортировать в Clash</a>
+        <p class="proto-desc" style="margin-bottom: 16px;">VLESS Reality и Hysteria 2. Передаёт правила обхода РФ автоматически при добавлении подписки или по кнопке ниже.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <a class="btn btn-primary btn-lg" style="width:100%; text-align: center; text-decoration: none;" href="{happ_import_uri}">⚡ 1-Click Импорт в Happ</a>
+          <button class="btn btn-secondary" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку подписки</button>
+          <a class="btn btn-outline" style="width:100%; text-align: center; text-decoration: none;" href="{happ_routing_link}">⚡ Применить правила обхода РФ</a>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h3 class="proto-title">📲 Shadowrocket (iOS)</h3>
-          <span class="tag">SmartDNS + Warp</span>
+          <h4 class="proto-title">📲 Shadowrocket</h4>
+          <span class="tag">~$2.99 • SmartDNS + Warp</span>
         </div>
-        <p class="proto-desc" style="margin-bottom: 16px;">Нативный профиль с встроенным авто-выбором SmartDNS для Gemini и раздельными маршрутами.</p>
+        <p class="proto-desc" style="margin-bottom: 16px;">Нативный профиль со SmartDNS для Gemini и раздельными маршрутами. Приложение платное (~$2.99, нужна зарубежная оплата).</p>
         <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
           <a class="btn btn-primary btn-lg" style="width:100%; text-align: center; text-decoration: none;" href="{shadowrocket_import_uri}">🚀 1-Click Конфиг (Gemini)</a>
           <button class="btn btn-outline" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать серверы (Base64)</button>
@@ -1850,13 +1888,52 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
 
       <div class="card">
         <div class="card-header">
-          <h3 class="proto-title">⚡ Happ Proxy</h3>
-          <span class="tag">Xray / Mobile</span>
+          <h4 class="proto-title">📦 sing-box (SFI)</h4>
+          <span class="tag">Memory-Safe iOS</span>
         </div>
-        <p class="proto-desc" style="margin-bottom: 16px;">VLESS Reality и Hysteria 2. Сервер автоматически передает правила обхода РФ, либо примените их в 1 клик.</p>
+        <p class="proto-desc" style="margin-bottom: 16px;">Официальный клиент <code>sing-box (SFI)</code> с лёгким профилем под лимит памяти iOS. Также совместимо со <strong>Stash / Streisand / V2Box / v2RayTun</strong>.</p>
         <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
-          <button class="btn btn-secondary" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку подписки</button>
-          <a class="btn btn-outline" style="width:100%; text-align: center; text-decoration: none;" href="{happ_routing_link}">⚡ Применить правила обхода РФ</a>
+          <a class="btn btn-primary btn-lg" style="width:100%;" href="{sfi_import_uri}">📦 Импортировать в sing-box (SFI)</a>
+          <button class="btn btn-outline" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Подписка (Streisand / V2Box)</button>
+          <button class="btn btn-outline" style="width:100%;" onclick="copyText('{clash_sub_url}', this)">📋 Clash YAML (Stash)</button>
+        </div>
+      </div>
+    </div>
+
+    <h3 class="tier-title">💻 macOS / Windows / Linux (без ограничений App Store)</h3>
+    <div class="grid grid-3">
+      <div class="card">
+        <div class="card-header">
+          <h4 class="proto-title">🚀 Clash Verge Rev / Mihomo Party / Clash Mi</h4>
+          <span class="tag">YAML • Auto-Fastest</span>
+        </div>
+        <p class="proto-desc" style="margin-bottom: 16px;">Десктоп-клиенты для macOS (<code>.dmg</code> / <code>brew</code>), Windows и Linux с авто-выбором быстрейшей ноды.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <a class="btn btn-secondary btn-lg" style="width:100%;" href="{clash_import_uri}">🚀 Импортировать в Clash</a>
+          <button class="btn btn-outline" style="width:100%;" onclick="copyText('{clash_sub_url}', this)">📋 Скопировать Clash YAML</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h4 class="proto-title">📦 sing-box (SFM) / Desktop</h4>
+          <span class="tag">macOS SFM • Win • Linux</span>
+        </div>
+        <p class="proto-desc" style="margin-bottom: 16px;">Официальный <code>sing-box</code> для macOS (<code>.dmg</code> / <code>brew</code>), Windows, Linux и Android с TUN и Clash API дашбордом.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <a class="btn btn-primary btn-lg" style="width:100%;" href="{sfm_import_uri}">🍎 Импортировать в macOS (SFM)</a>
+          <a class="btn btn-outline" style="width:100%;" href="{singbox_import_uri}">📦 Sing-box (Win / Linux / Android)</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h4 class="proto-title">🛡️ Hiddify / Happ Desktop</h4>
+          <span class="tag">Кроссплатформенный</span>
+        </div>
+        <p class="proto-desc" style="margin-bottom: 16px;">Универсальные клиенты для macOS, Windows и Linux без ограничений магазинов приложений. Вставьте ссылку подписки вручную.</p>
+        <div class="button-row" style="display: flex; flex-direction: column; gap: 8px;">
+          <button class="btn btn-primary btn-lg" style="width:100%;" onclick="copyText('{base_url}', this)">📋 Скопировать ссылку подписки</button>
         </div>
       </div>
     </div>
@@ -1866,8 +1943,11 @@ def build_dashboard_html(manifest, user, vpn_dir=None, base_url=""):
       {''.join(node_cards)}
     </div>
 
-    <h2 class="section-title">🛡️ AmneziaWG (Multi-Device менеджер)</h2>
-    <div class="card" style="margin-bottom: 16px; border-left: 4px solid var(--primary);">
+    <h2 class="section-title">🛡️ AmneziaWG (Legacy / Опционально)</h2>
+    <div class="card" style="margin-bottom: 16px; border-left: 4px solid var(--amber);">
+      <div style="font-size: 13px; color: #cbd5e1; margin-bottom: 10px;">
+        ⚠️ <strong>Устаревший (Legacy) / опциональный резервный профиль:</strong> AmneziaWG включается только на отдельных нодах по явному запросу. Основным способом подключения для Apple (iPhone, iPad, macOS) и других устройств используйте <strong>VLESS Reality / Hysteria 2</strong> выше.
+      </div>
       <div style="font-size: 13px; color: #cbd5e1;">
         💡 <strong>Каждое устройство требует свой профиль:</strong> Для роутера, телефона и ноутбука используйте разные вкладки ниже. Это исключает конфликты криптографических ключей WireGuard и обеспечивает стабильную одновременную работу.
       </div>
