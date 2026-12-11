@@ -319,6 +319,17 @@ class TestSubscriptionEndpoint:
                     has_ru_direct = True
                     break
             assert has_ru_direct, "Sing-box route must direct geosite-ru / geoip-ru to direct"
+            dns_force_domains = singbox_cfg["dns"]["rules"][0].get("domain_suffix", [])
+            assert "seasonvar.ru" in dns_force_domains
+            ru_idx = next(
+                i for i, r in enumerate(rules)
+                if "geosite-ru" in (r.get("rule_set") or []) and r.get("outbound") == "direct"
+            )
+            sv_idx = next(
+                i for i, r in enumerate(rules)
+                if "seasonvar.ru" in (r.get("domain_suffix") or [])
+            )
+            assert sv_idx < ru_idx, "seasonvar.ru must be proxied before geosite-ru/geoip-ru direct rule"
 
             # 5. Generic UA (curl, Streisand, v2rayNG, browser) -> Base64 URI list
             for gen_ua in ["curl/8.5.0", "Streisand/1.2", "v2rayNG/1.8.5", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"]:
@@ -613,7 +624,7 @@ class TestSubscriptionEndpoint:
         r_json = sub_server.build_happ_routing_json()
         assert r_json["Name"] == "Bypass-Russia"
         assert r_json["GlobalProxy"] == "true"
-        assert r_json["RouteOrder"] == "block-direct-proxy"
+        assert r_json["RouteOrder"] == "block-proxy-direct"
         assert "domain:ru" in r_json["DirectSites"]
         assert "geoip:ru" in r_json["DirectIp"]
         assert "geosite:ru" not in r_json["DirectSites"]
@@ -621,13 +632,14 @@ class TestSubscriptionEndpoint:
         assert r_json["BlockSites"] == []
         assert "domain:googletagmanager.com" in r_json["ProxySites"]
         assert "domain:google.com" in r_json["ProxySites"]
+        assert "domain:seasonvar.ru" in r_json["ProxySites"]
 
         link = sub_server.get_happ_routing_link()
         assert link.startswith("happ://routing/onadd/")
         b64_payload = link.replace("happ://routing/onadd/", "")
         decoded = json.loads(base64.b64decode(b64_payload).decode("utf-8"))
         assert decoded["Name"] == "Bypass-Russia"
-        assert decoded["RouteOrder"] == "block-direct-proxy"
+        assert decoded["RouteOrder"] == "block-proxy-direct"
 
     def test_user_node_filtering_and_tiered_subscriptions(self, tmp_path):
         """User with restricted allowed_nodes or prod tier gets only allowed/unblocked nodes; tester gets all."""
