@@ -20,11 +20,13 @@ import io
 import zipfile
 import html
 import struct
+import threading
 import zlib
 import time
 from http import HTTPStatus
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode
+from urllib.request import Request, urlopen
 
 
 NODE_NAMES_POOL = [
@@ -92,6 +94,21 @@ def resolve_geo_asset_url(filename, base_url=""):
     return fallback
 
 
+def _read_cached_geo(cache_path, max_age=None):
+    """Read non-empty cached geo asset bytes if present and within optional max_age seconds."""
+    try:
+        st = os.stat(cache_path)
+        if st.st_size <= 0:
+            return None
+        if max_age is not None and (time.time() - st.st_mtime) >= max_age:
+            return None
+        with open(cache_path, "rb") as f:
+            data = f.read()
+        return data if data else None
+    except OSError:
+        return None
+
+
 def get_or_fetch_geo_asset(vpn_dir, filename, ttl_seconds=86400):
     """Return cached geo asset bytes or fetch atomically from upstream; return (bytes_or_none, fallback_url)."""
     if filename not in GEO_ASSET_SOURCES:
@@ -102,20 +119,13 @@ def get_or_fetch_geo_asset(vpn_dir, filename, ttl_seconds=86400):
 
     cache_dir = os.path.join(vpn_dir, "geo-cache")
     cache_path = os.path.join(cache_dir, filename)
-    now = time.time()
 
-    if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0:
-        age = now - os.path.getmtime(cache_path)
-        if age < ttl_seconds:
-            try:
-                with open(cache_path, "rb") as f:
-                    return f.read(), upstream_url
-            except Exception:
-                pass
+    cached = _read_cached_geo(cache_path, max_age=ttl_seconds)
+    if cached is not None:
+        return cached, upstream_url
 
+    tmp_path = None
     try:
-        import threading
-        from urllib.request import Request, urlopen
         req = Request(upstream_url, headers={"User-Agent": "vpn-installer-geo-cache/1.0"})
         with urlopen(req, timeout=5) as resp:
             if getattr(resp, "status", 200) == 200:
@@ -126,16 +136,20 @@ def get_or_fetch_geo_asset(vpn_dir, filename, ttl_seconds=86400):
                     with open(tmp_path, "wb") as tf:
                         tf.write(data)
                     os.replace(tmp_path, cache_path)
+                    tmp_path = None
                     return data, upstream_url
     except Exception:
         pass
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
-    if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0:
-        try:
-            with open(cache_path, "rb") as f:
-                return f.read(), upstream_url
-        except Exception:
-            pass
+    stale = _read_cached_geo(cache_path)
+    if stale is not None:
+        return stale, upstream_url
 
     return None, upstream_url
 
@@ -2817,11 +2831,13 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         if m_geo:
             geo_name = m_geo.group(1)
             if geo_name not in GEO_ASSET_SOURCES:
+                not_found_body = b"Not Found\n"
                 self.send_response(HTTPStatus.NOT_FOUND)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(not_found_body)))
                 self.end_headers()
                 if self.command != "HEAD":
-                    self.wfile.write(b"Not Found\n")
+                    self.wfile.write(not_found_body)
                 return
             geo_bytes, fallback_url = get_or_fetch_geo_asset(self.server.vpn_dir, geo_name)
             if geo_bytes is not None:

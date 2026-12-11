@@ -1030,10 +1030,11 @@ class TestSubscriptionEndpoint:
         assert "domain:push.apple.com" in happ_routing["DirectSites"]
 
     def test_geo_asset_endpoint_and_singbox_base_url(self, tmp_path, monkeypatch):
-        """Test /sub/geo/<filename> cache/302-fallback endpoint and sing-box base_url rule_set wiring."""
+        """Test /sub/geo/<filename> cache/fetch/stale/HEAD/302-fallback and sing-box base_url wiring."""
         import http.client
         import importlib.util
         import socket
+        from http.server import BaseHTTPRequestHandler, HTTPServer
 
         sub_server_path = REPO_ROOT / "scripts" / "sub-server.py"
         spec = importlib.util.spec_from_file_location("sub_server", sub_server_path)
@@ -1054,10 +1055,65 @@ class TestSubscriptionEndpoint:
         unreachable_url = f"http://127.0.0.1:{dead_port}/geoip-ru.srs"
         monkeypatch.setitem(sub_server.GEO_ASSET_SOURCES, "geoip-ru.srs", unreachable_url)
 
+        # Stale cache (> ttl_seconds) with unreachable upstream -> serves stale bytes (200)
+        stale_bytes = b"\x01STALE_MRS_BYTES_999\xfe"
+        stale_file = geo_cache / "geoip-ru.mrs"
+        stale_file.write_bytes(stale_bytes)
+        old_ts = time.time() - 100000
+        os.utime(stale_file, (old_ts, old_ts))
+        unreachable_mrs_url = f"http://127.0.0.1:{dead_port}/geoip-ru.mrs"
+        monkeypatch.setitem(sub_server.GEO_ASSET_SOURCES, "geoip-ru.mrs", unreachable_mrs_url)
+
+        # Local upstream HTTP server to test successful 200 fetch + atomic cache write
+        upstream_bytes = b"SRS_UPSTREAM_PAYLOAD_999"
+        upstream_hits = []
+
+        class _FakeCDNHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                upstream_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(upstream_bytes)))
+                self.end_headers()
+                self.wfile.write(upstream_bytes)
+
+        upstream_srv = HTTPServer(("127.0.0.1", 0), _FakeCDNHandler)
+        upstream_port = upstream_srv.server_address[1]
+        upstream_thread = threading.Thread(target=upstream_srv.serve_forever, daemon=True)
+        upstream_thread.start()
+        monkeypatch.setitem(
+            sub_server.GEO_ASSET_SOURCES,
+            "geosite-category-ru.srs",
+            f"http://127.0.0.1:{upstream_port}/category-ru.srs",
+        )
+
         httpd = sub_server.SubServer(("127.0.0.1", 0), sub_server.SubscriptionHandler, str(vpn_dir))
         port = httpd.server_address[1]
         t = threading.Thread(target=httpd.serve_forever, daemon=True)
         t.start()
+
+        def raw_head(req_path):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(f"HEAD {req_path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n".encode("ascii"))
+                chunks = []
+                while True:
+                    buf = sock.recv(4096)
+                    if not buf:
+                        break
+                    chunks.append(buf)
+                raw = b"".join(chunks)
+            head_raw, _, body_raw = raw.partition(b"\r\n\r\n")
+            lines = head_raw.decode("latin-1").split("\r\n")
+            status_code = int(lines[0].split()[1])
+            hdrs = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    hdrs[k.strip().lower()] = v.strip()
+            return status_code, hdrs, body_raw
+
         try:
             # 1. Pre-seeded cache hit -> 200 OK, Cache-Control, exact bytes
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -1069,13 +1125,15 @@ class TestSubscriptionEndpoint:
             assert body == seeded_bytes
             conn.close()
 
-            # 2. Unknown / traversal paths -> 404
+            # 2. Unknown / traversal paths -> 404 (with Content-Length: 10 on /sub/geo/<unknown>)
             for bad_path in ("/sub/geo/../etc/passwd", "/sub/geo/evil.exe", "/sub/geo/unknown.mrs"):
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                 conn.request("GET", bad_path)
                 resp = conn.getresponse()
-                resp.read()
+                err_body = resp.read()
                 assert resp.status == 404, f"Expected 404 for {bad_path}, got {resp.status}"
+                if ".." not in bad_path:
+                    assert resp.getheader("Content-Length") == str(len(err_body)) == "10"
                 conn.close()
 
             # 3. Unit get_or_fetch_geo_asset() offline fallback & HTTP 302 redirect on cache miss
@@ -1090,11 +1148,71 @@ class TestSubscriptionEndpoint:
             assert resp.status == 302
             assert resp.getheader("Location") == unreachable_url
             conn.close()
+
+            # 4. Successful upstream 200 fetch -> atomic cache populate & served from cache after upstream stops
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/sub/geo/geosite-category-ru.srs")
+            resp = conn.getresponse()
+            fetched_body = resp.read()
+            assert resp.status == 200
+            assert resp.getheader("Cache-Control") == "public, max-age=3600"
+            assert fetched_body == upstream_bytes
+            conn.close()
+            assert len(upstream_hits) == 1
+            assert (geo_cache / "geosite-category-ru.srs").read_bytes() == upstream_bytes
+            assert list(geo_cache.glob("*.tmp")) == []
+
+            upstream_srv.shutdown()
+            upstream_srv.server_close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/sub/geo/geosite-category-ru.srs")
+            resp = conn.getresponse()
+            cached_body = resp.read()
+            assert resp.status == 200
+            assert cached_body == upstream_bytes
+            conn.close()
+            assert len(upstream_hits) == 1
+
+            # 5. Stale cache fallback when upstream is unreachable -> returns stale bytes (200)
+            unit_stale, unit_fb = sub_server.get_or_fetch_geo_asset(str(vpn_dir), "geoip-ru.mrs")
+            assert unit_stale == stale_bytes
+            assert unit_fb == unreachable_mrs_url
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/sub/geo/geoip-ru.mrs")
+            resp = conn.getresponse()
+            stale_http_body = resp.read()
+            assert resp.status == 200
+            assert stale_http_body == stale_bytes
+            conn.close()
+
+            # 6. HEAD /sub/geo/<filename> on 200, 302, 404 returns headers with empty body
+            h_status, h_hdrs, h_body = raw_head("/sub/geo/geosite-ru.mrs")
+            assert h_status == 200
+            assert h_hdrs.get("content-length") == str(len(seeded_bytes))
+            assert h_hdrs.get("cache-control") == "public, max-age=3600"
+            assert h_body == b""
+
+            h_status, h_hdrs, h_body = raw_head("/sub/geo/geoip-ru.srs")
+            assert h_status == 302
+            assert h_hdrs.get("location") == unreachable_url
+            assert h_body == b""
+
+            h_status, h_hdrs, h_body = raw_head("/sub/geo/unknown.mrs")
+            assert h_status == 404
+            assert h_hdrs.get("content-length") == "10"
+            assert h_body == b""
         finally:
+            try:
+                upstream_srv.shutdown()
+                upstream_srv.server_close()
+            except Exception:
+                pass
             httpd.shutdown()
             httpd.server_close()
 
-        # 4. build_singbox_json rule_set URL wiring
+        # 7. build_singbox_json rule_set URL wiring
         manifest = {
             "server": {"ipv4": "198.51.100.1", "domain": "vpn.example.com"},
             "protocols": {
@@ -1114,8 +1232,3 @@ class TestSubscriptionEndpoint:
         def_rs = {rs["tag"]: rs["url"] for rs in def_cfg["route"]["rule_set"]}
         assert "raw.githubusercontent.com" in def_rs["geosite-ru"]
         assert "raw.githubusercontent.com" in def_rs["geoip-ru"]
-
-
-
-
-
